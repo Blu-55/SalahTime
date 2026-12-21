@@ -4,7 +4,7 @@
 
 [English](README.md) · [العربية](README.ar.md)
 
-![SalahTime app preview](assets/salahtime-github-preview.png)
+<img width="1800" height="1280" alt="salahtime-github-preview" src="https://github.com/user-attachments/assets/a5fdf490-9236-4ca3-8633-63956d57b321" />
 
 SalahTime keeps the daily prayer schedule close at hand. View today's prayer times, follow the time remaining until the next prayer, and open a compact schedule directly from the Windows taskbar.
 
