@@ -1,0 +1,16 @@
+[package]
+name = "app-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+prayer-engine = { path = "../prayer-engine" }
+settings = { path = "../settings" }
+chrono.workspace = true
+chrono-tz.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+urlencoding.workspace = true

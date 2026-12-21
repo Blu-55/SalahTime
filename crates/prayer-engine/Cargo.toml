@@ -1,0 +1,15 @@
+[package]
+name = "prayer-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+windows-timezones.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

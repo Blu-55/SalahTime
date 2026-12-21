@@ -1,0 +1,21 @@
+Third-party notices for SalahTime
+=================================
+
+Deskband11Lib.Wpf 1.6.2
+--------------------------
+
+Historical credit only: the original WPF build hosted the compact prayer
+display inside free space in the Windows 11 taskbar with the third-party
+Deskband11Lib package. The Rust rebuild implements strict Rust taskbar
+hosting (crates/taskbar-host) and does not ship, load or invoke the
+Deskband11Lib assembly.
+
+Project: https://github.com/airtaxi/Deskband11Lib
+Package: https://www.nuget.org/packages/Deskband11Lib.Wpf/1.6.2
+License: MIT
+
+The full text is in docs/THIRD_PARTY_NOTICES.md.
+
+Rodio, cpal and symphonia
+--------------------------
+Used for custom sound playback (wav/mp3). See docs/AUDIO_LICENSES.md.

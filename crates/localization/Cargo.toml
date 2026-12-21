@@ -1,0 +1,12 @@
+[package]
+name = "localization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+prayer-engine = { path = "../prayer-engine" }
+fluent-bundle.workspace = true
+fluent-syntax.workspace = true
+unic-langid.workspace = true

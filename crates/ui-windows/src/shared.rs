@@ -1,0 +1,247 @@
+//! Data exchanged between the controller and the windows: a cheap snapshot of the app state,
+//! the actions a screen can request, and the shared localizer.
+
+use chrono::{DateTime, NaiveDateTime, Utc};
+use localization::Localizer;
+use prayer_engine::{
+    DailySchedule, Lang, LocationSelection, PrayerName, ScheduleOrigin, ScheduleResult,
+    format_countdown_compact, format_time,
+};
+use settings::AppSettings;
+
+use crate::color::Color;
+use crate::theme::Theme;
+
+/// Stable identity of a top-level window, used by the controller to reuse/destroy windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum WindowKind {
+    Schedule,
+    Settings,
+    Onboarding,
+    Location,
+    About,
+    Widget,
+    Popup,
+    Toast,
+    Shell,
+}
+
+impl WindowKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            WindowKind::Schedule => "Schedule",
+            WindowKind::Settings => "Settings",
+            WindowKind::Onboarding => "Onboarding",
+            WindowKind::Location => "Location",
+            WindowKind::About => "About",
+            WindowKind::Widget => "Widget",
+            WindowKind::Popup => "Popup",
+            WindowKind::Toast => "Toast",
+            WindowKind::Shell => "Shell",
+        }
+    }
+}
+
+/// Everything a screen needs to render one frame.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub settings: AppSettings,
+    pub today: Option<DailySchedule>,
+    pub tomorrow: Option<DailySchedule>,
+    pub loading: bool,
+    pub error_key: Option<String>,
+    pub source: Option<ScheduleOrigin>,
+    pub from_cache: bool,
+    pub retrieved_utc: Option<DateTime<Utc>>,
+    pub now: NaiveDateTime,
+    /// True when the taskbar widget can be hosted on this Windows build.
+    pub taskbar_supported: bool,
+    /// Windows taskbar uses the light theme.
+    pub win11_light: bool,
+    /// Windows accent colour (ARGB, opaque).
+    pub system_accent: Color,
+    /// Windows short time pattern uses a 24-hour clock.
+    pub system_24h: bool,
+    /// Location chosen in the modal dialog but not saved yet.
+    pub pending_location: Option<LocationSelection>,
+    /// The configured custom sound file exists in the audio folder.
+    pub custom_sound_available: bool,
+    /// First-run configuration completed.
+    pub configured: bool,
+    /// The taskbar popup is currently open (flips the widget chevron).
+    pub popup_open: bool,
+    /// Results of the last city search in the location panel.
+    pub location_results: Vec<LocationSelection>,
+    /// True while a city search is in flight.
+    pub location_searching: bool,
+    /// Localized error key of the last city search.
+    pub location_error: Option<String>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            settings: AppSettings::default(),
+            today: None,
+            tomorrow: None,
+            loading: false,
+            error_key: None,
+            source: None,
+            from_cache: false,
+            retrieved_utc: None,
+            now: chrono::Local::now().naive_local(),
+            taskbar_supported: false,
+            win11_light: false,
+            system_accent: Color::rgb(0x0078D4),
+            system_24h: false,
+            pending_location: None,
+            custom_sound_available: false,
+            configured: false,
+            popup_open: false,
+            location_results: Vec::new(),
+            location_searching: false,
+            location_error: None,
+        }
+    }
+}
+
+impl Snapshot {
+    pub fn lang(&self) -> Lang {
+        self.settings.language()
+    }
+
+    pub fn rtl(&self) -> bool {
+        self.lang().is_rtl()
+    }
+
+    pub fn theme(&self) -> Theme {
+        Theme::from_settings(
+            &self.settings.Theme,
+            &self.settings.AccentColor,
+            self.settings.RoundedCorners,
+        )
+    }
+
+    pub fn win11(&self) -> crate::theme::Win11Palette {
+        Theme::win11(self.win11_light, self.system_accent)
+    }
+
+    pub fn next_prayer(&self) -> Option<(PrayerName, NaiveDateTime)> {
+        app_core::planner::find_next_prayer(self.today.as_ref(), self.tomorrow.as_ref(), self.now)
+    }
+
+    /// Formatted wall-clock time according to the user's preference.
+    pub fn prayer_time(&self, time: NaiveDateTime) -> String {
+        format_time(
+            time.time(),
+            self.settings.TimeFormat,
+            self.lang(),
+            self.system_24h,
+        )
+    }
+
+    /// Compact countdown (`1h 23m`) between `target` and now, localized units.
+    pub fn compact_countdown(&self, target: NaiveDateTime) -> String {
+        let seconds = (target - self.now).num_milliseconds() as f64 / 1000.0;
+        let (hour, minute) = match self.lang() {
+            Lang::Ar => ("س", "د"),
+            Lang::En => ("h", "m"),
+        };
+        format_countdown_compact(seconds, hour, minute)
+    }
+
+    /// A schedule outcome applied to the snapshot (keeps the previous schedule on failure).
+    pub fn apply_result(&mut self, result: &ScheduleResult) {
+        match result {
+            Ok(schedule) => {
+                self.today = Some(schedule.clone());
+                self.source = Some(schedule.origin);
+                self.from_cache = schedule.from_cache;
+                self.retrieved_utc = Some(schedule.retrieved_utc);
+                self.error_key = None;
+            }
+            Err(key) => self.error_key = Some(key.clone()),
+        }
+        self.loading = false;
+    }
+
+    /// Localized source description key for the current schedule.
+    pub fn source_key(&self) -> Option<&'static str> {
+        self.source.map(|origin| match origin {
+            ScheduleOrigin::OnlineProvider => "Source_OnlineProvider",
+            ScheduleOrigin::OfflineCalculation => "Source_OfflineCalculation",
+        })
+    }
+}
+
+/// A request produced by a screen and handled by the controller.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiAction {
+    Refresh,
+    OpenSchedule,
+    OpenSettings,
+    OpenAbout,
+    OpenLocation,
+    Close(WindowKind),
+    HideWidget,
+    Exit,
+    TestSound,
+    TestNotification,
+    StopSound,
+    BrowseSound,
+    RestoreBuiltIn,
+    SaveSettings(Box<AppSettings>),
+    CancelSettings,
+    SetLanguage(Lang),
+    LocationChosen(LocationSelection),
+    TogglePopup,
+    ClosePopup,
+    WidgetMenu,
+    TrayMenu,
+    OpenLink(String),
+    OpenCredits,
+    SearchCity { country: String, city: String },
+    FinishOnboarding(Box<AppSettings>),
+    CancelOnboarding,
+    Tick,
+    Recalculate,
+    TaskbarChanged,
+    Nothing,
+}
+
+/// Localizer plus the latest snapshot shared by every window of the process.
+pub struct SharedUi {
+    pub snapshot: Snapshot,
+    pub loc: Localizer,
+}
+
+impl SharedUi {
+    pub fn new(snapshot: Snapshot) -> Self {
+        let loc = Localizer::new(snapshot.lang());
+        Self { snapshot, loc }
+    }
+
+    /// Replaces the snapshot, switching the catalog when the language changed.
+    pub fn update(&mut self, snapshot: Snapshot) {
+        if snapshot.lang() != self.loc.language() {
+            self.loc.set_language(snapshot.lang());
+        }
+        self.snapshot = snapshot;
+    }
+
+    pub fn rtl(&self) -> bool {
+        self.loc.is_rtl()
+    }
+
+    pub fn text(&self, key: &str) -> String {
+        self.loc.text(key)
+    }
+
+    pub fn format(&self, key: &str, args: &[&str]) -> String {
+        self.loc.format(key, args)
+    }
+
+    pub fn prayer_name(&self, prayer: PrayerName) -> String {
+        self.loc.text(&prayer.localization_key())
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "description": "Time-zone ids accepted or rejected by TimeZoneHelper.Find.",
+  "valid": [
+    "Europe/London",
+    "European/London",
+    "GMT Standard Time",
+    "America/New_York",
+    "Eastern Standard Time",
+    "Asia/Tokyo",
+    "Tokyo Standard Time",
+    "UTC"
+  ],
+  "invalid": ["Not/AZone", "", "   ", "Mars/Olympus", "GMT+99"]
+}
