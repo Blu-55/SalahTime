@@ -1,0 +1,25 @@
+[package]
+name = "prayer-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "SalahTime"
+path = "src/main.rs"
+
+[dependencies]
+app-core = { path = "../../crates/app-core" }
+audio-windows = { path = "../../crates/audio-windows" }
+chrono.workspace = true
+localization = { path = "../../crates/localization" }
+prayer-engine = { path = "../../crates/prayer-engine" }
+settings = { path = "../../crates/settings" }
+shell-windows = { path = "../../crates/shell-windows" }
+taskbar-host = { path = "../../crates/taskbar-host" }
+ui-windows = { path = "../../crates/ui-windows" }
+
+[build-dependencies]
+winresource.workspace = true
