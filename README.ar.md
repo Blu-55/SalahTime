@@ -4,7 +4,6 @@
 
 [English](README.md) · [العربية](README.ar.md)
 
-![معاينة تطبيق SalahTime](assets/salahtime-github-preview.png)
 
 يساعدك SalahTime على متابعة أوقات الصلاة اليومية بسهولة. يعرض جدول الصلوات، والوقت المتبقي حتى الصلاة القادمة، ويوفر إمكانية فتح جدول مختصر مباشرةً من شريط مهام Windows.
 
