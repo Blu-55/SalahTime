@@ -6,7 +6,7 @@
 
 [English](README.md) · [العربية](README.ar.md) · [أحدث إصدار](https://github.com/Blu-55/SalahTime/releases/latest)
 
-![Uploading SalahTime-2.2.0-Preview.png…]()
+<img width="1760" height="1470" alt="SalahTime-2 2 0-Preview" src="https://github.com/user-attachments/assets/4acebfce-e9e8-4065-9351-3c09d4a464dc" />
 
 **الإصدار 2.2.0** · Windows 10 / Windows 11 · رخصة MIT
 
