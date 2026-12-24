@@ -19,7 +19,7 @@ the startup registry entry and second-instance activation.
 Intentional differences are recorded in `OPEN_DECISIONS.md` (D-01…D-29), notably: strict Rust
 taskbar host (D-10), custom Direct2D view layer (D-20), UI Automation-assisted taskbar slot
 measurement (D-23), frame-based click/input lifecycle (D-24), physical `HAlign` semantics (D-25),
-click-to-cycle selectors in Onboarding (D-26), the Credits dialog as an in-window modal
+scrollable combo dropdowns in Onboarding (D-26), the Credits dialog as an in-window modal
 (D-27) and taskbar widget lifecycle tracking (D-29).
 
 ## Core calculation, time, formatting
@@ -96,7 +96,7 @@ click-to-cycle selectors in Onboarding (D-26), the Credits dialog as an in-windo
 | W7 | Settings Save: apply theme/accent/corners, live language refresh, `ShowInTaskbar`, widget on/off, schedule identity change → force refresh, otherwise `SetSchedules`; inline `SettingsSaved`; window stays open | `apps/prayer-app`, `ui-windows` | manual smoke | implemented |
 | W8 | Minute timer updates tray tooltip, widget and Schedule window; countdown display ticks every second | `apps/prayer-app` | manual smoke | implemented |
 | W9 | Power resume → `Recalculate` + refresh; clock change → `Recalculate` + UI update; midnight → refresh; exit stops audio, disposes tray/widget/windows, releases mutex | `apps/prayer-app` | manual smoke | implemented |
-| W10 | Logs at `%LocalAppData%\SalahTray\logs\salah.log`, 256 KB rotation to `.old`, never logs secrets | `shell-windows/src/log.rs` | unit test rotation | implemented |
+| W10 | Logs at `%LocalAppData%\SalahTime\logs\salah.log`, 256 KB rotation to `.old`, never logs secrets | `shell-windows/src/log.rs` | unit test rotation | implemented |
 
 ## Screens
 
@@ -126,7 +126,7 @@ click-to-cycle selectors in Onboarding (D-26), the Credits dialog as an in-windo
 
 | # | Behaviour | Rust destination | Verification | Status |
 |---|---|---|---|---|
-| K1 | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` | workspace | CI script `scripts/verify.ps1` | verified (all four pass; 209 workspace tests) |
+| K1 | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked` | workspace | `scripts/verify.ps1` | fmt/clippy/test/release verified (332 workspace tests; see `TEST_BASELINE.md`) |
 | K2 | No .NET runtime dependency in shipped output; pinned toolchain (`rust-toolchain.toml`) and `Cargo.lock` | repo root | inspection | implemented |
 | K3 | Per-user Inno Setup installer, same AppId, `%LocalAppData%\Programs\SalahTime`, Start menu/optional desktop shortcut, uninstall keeps user data | `installer/SalahTime.iss` | compile with ISCC if available | implemented |
 | K4 | Licenses/notices for bundled crates, fonts not bundled, chime CC0; Deskband11Lib notice retained as historical credit, no DLL shipped | `THIRD_PARTY_NOTICES.txt`, `docs/*` | inspection | implemented |

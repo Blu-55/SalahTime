@@ -10,7 +10,7 @@ pub const USER_AGENT: &str = concat!("SalahTime/", env!("CARGO_PKG_VERSION"));
 pub const PRAYER_API_ATTRIBUTION: &str = "AlAdhan Prayer Times API (aladhan.com)";
 pub const LOCATION_API_ATTRIBUTION: &str = "Open-Meteo Geocoding API (open-meteo.com)";
 
-/// Display label for the version line, for example `Version 2.1.2`.
+/// Display label for the version line, for example `Version 2.2.0`.
 pub fn version_label() -> String {
     format!("Version {VERSION}")
 }

@@ -4,7 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
-use prayer_engine::{SoundChoice, TaskbarSide, TaskbarStripPlacement, TaskbarWidgetStyle};
+use prayer_engine::{
+    SoundChoice, TaskbarClickAction, TaskbarSide, TaskbarStripPlacement, TaskbarTemplate,
+    TaskbarWidgetStyle, WeekStartsOn,
+};
 
 use crate::app_settings::{AppSettings, CURRENT_SCHEMA_VERSION, PrayerAdjustments};
 use crate::theme::ThemeCatalog;
@@ -258,6 +261,44 @@ pub fn Migrate(mut settings: AppSettings) -> AppSettings {
         // position, so existing installs move there once (it can still be changed in Settings).
         settings.TaskbarSide = TaskbarSide::Center;
         settings.SchemaVersion = 3;
+    }
+    if settings.SchemaVersion < 4 {
+        // Version 4 adds Strict Offline Mode. Older files default to off (online providers
+        // remain usable) so no existing behaviour changes until the user opts in.
+        settings.StrictOfflineMode = false;
+        settings.SchemaVersion = 4;
+    }
+    if settings.SchemaVersion < 5 {
+        // Version 5 adds display and taskbar widget preferences. Existing installs keep the
+        // shipped Western digits, standard contrast, full widget layout and popup click action.
+        settings.NumeralStyle = prayer_engine::NumeralStyle::Western;
+        settings.HighContrast = false;
+        settings.TaskbarTemplate = TaskbarTemplate::Full;
+        settings.TaskbarClickAction = TaskbarClickAction::Popup;
+        settings.SchemaVersion = 5;
+    }
+    if settings.SchemaVersion < 6 {
+        // Version 6 adds the calendar week-start preference. Monday matches the shipped
+        // Monday-first calendar, so existing installs see no change.
+        settings.WeekStartsOn = WeekStartsOn::Monday;
+        settings.SchemaVersion = 6;
+    }
+    if settings.SchemaVersion < 7 {
+        // Version 7 adds the card ("boxes") toggle. Existing installs keep the card boxes on.
+        settings.ShowCards = true;
+        settings.SchemaVersion = 7;
+    }
+    if settings.SchemaVersion < 8 {
+        // Version 8 splits the prayer-time alert into per-prayer switches and adds sound
+        // switches for the pre/after reminders. The old master switch seeds every prayer so
+        // nothing changes until the user edits the row.
+        if !settings.PrayerTimeNotificationEnabled {
+            settings.AlertPrayers = crate::app_settings::PrayerToggles::all(false);
+        }
+        settings.SoundPrayers = crate::app_settings::PrayerToggles::all(true);
+        settings.PrePrayerSound = false;
+        settings.AfterPrayerSound = false;
+        settings.SchemaVersion = 8;
     }
     settings
 }

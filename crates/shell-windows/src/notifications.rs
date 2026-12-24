@@ -13,9 +13,12 @@
 //! Start Menu shortcut it creates (`AppUserModelID` in the `[Icons]` section).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{
+    NotificationSetting, ToastNotification, ToastNotificationManager,
+};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{
@@ -24,7 +27,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Programs, IShellLinkW, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath,
+    FOLDERID_Programs, IShellLinkW, KNOWN_FOLDER_FLAG, QUNS_ACCEPTS_NOTIFICATIONS, QUNS_APP,
+    QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+    QUNS_RUNNING_D3D_FULL_SCREEN, SHGetKnownFolderPath, SHQueryUserNotificationState,
     SetCurrentProcessExplicitAppUserModelID,
 };
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR};
@@ -32,6 +37,14 @@ use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR};
 /// The permanent application identity. Must match the installer's `AppUserModelID` and never
 /// change between updates.
 pub const APP_USER_MODEL_ID: &str = "SalahTime.App";
+
+/// Set once [`register_identity`] has successfully assigned the process AppUserModelID.
+static IDENTITY_READY: AtomicBool = AtomicBool::new(false);
+
+/// True when the process-wide AppUserModelID was registered successfully.
+pub fn identity_ready() -> bool {
+    IDENTITY_READY.load(Ordering::Relaxed)
+}
 
 /// Start Menu shortcuts considered for the identity registration. The first existing file wins;
 /// when neither exists the flat shortcut is created.
@@ -114,6 +127,75 @@ pub fn show(title: &str, body: &str, silent: bool) -> Result<(), String> {
         .map_err(|e| format!("Show: {e}"))
 }
 
+/// Windows toast permission for this application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastPermission {
+    Enabled,
+    DisabledForApplication,
+    DisabledForUser,
+    DisabledByGroupPolicy,
+    DisabledByManifest,
+    /// The platform query failed (for example COM was not initialised).
+    Unknown,
+}
+
+/// Queries whether Windows will currently show toasts for SalahTime. Never panics; an
+/// unavailable platform API is reported as [`ToastPermission::Unknown`].
+pub fn toast_permission() -> ToastPermission {
+    let Ok(notifier) =
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_USER_MODEL_ID))
+    else {
+        return ToastPermission::Unknown;
+    };
+    match notifier.Setting() {
+        Ok(setting) if setting == NotificationSetting::Enabled => ToastPermission::Enabled,
+        Ok(setting) if setting == NotificationSetting::DisabledForApplication => {
+            ToastPermission::DisabledForApplication
+        }
+        Ok(setting) if setting == NotificationSetting::DisabledForUser => {
+            ToastPermission::DisabledForUser
+        }
+        Ok(setting) if setting == NotificationSetting::DisabledByGroupPolicy => {
+            ToastPermission::DisabledByGroupPolicy
+        }
+        Ok(setting) if setting == NotificationSetting::DisabledByManifest => {
+            ToastPermission::DisabledByManifest
+        }
+        _ => ToastPermission::Unknown,
+    }
+}
+
+/// Interruption state reported by the Windows shell (Focus Assist, presentation mode, a
+/// full-screen application, the lock screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserNotificationState {
+    AcceptsNotifications,
+    QuietTime,
+    PresentationMode,
+    Busy,
+    FullScreen,
+    NotPresent,
+    App,
+    Unknown,
+}
+
+/// Reads [`SHQueryUserNotificationState`]. This only reports state; the app never changes it.
+pub fn user_notification_state() -> UserNotificationState {
+    // SAFETY: the call takes no arguments and writes into a value owned by the wrapper.
+    match unsafe { SHQueryUserNotificationState() } {
+        Ok(state) if state == QUNS_ACCEPTS_NOTIFICATIONS => {
+            UserNotificationState::AcceptsNotifications
+        }
+        Ok(state) if state == QUNS_QUIET_TIME => UserNotificationState::QuietTime,
+        Ok(state) if state == QUNS_PRESENTATION_MODE => UserNotificationState::PresentationMode,
+        Ok(state) if state == QUNS_BUSY => UserNotificationState::Busy,
+        Ok(state) if state == QUNS_RUNNING_D3D_FULL_SCREEN => UserNotificationState::FullScreen,
+        Ok(state) if state == QUNS_NOT_PRESENT => UserNotificationState::NotPresent,
+        Ok(state) if state == QUNS_APP => UserNotificationState::App,
+        _ => UserNotificationState::Unknown,
+    }
+}
+
 /// Registers the application identity once at start-up:
 ///
 /// 1. sets the process-wide AppUserModelID (required for `CreateToastNotifierWithId`), and
@@ -124,9 +206,11 @@ pub fn show(title: &str, body: &str, silent: bool) -> Result<(), String> {
 /// shortcut is registered the notification may only show a generic name.
 pub fn register_identity(executable: &Path, log: &dyn Fn(&str)) {
     if let Err(error) = set_process_app_id() {
+        IDENTITY_READY.store(false, Ordering::Relaxed);
         log(&format!("Application identity: {error}"));
         return;
     }
+    IDENTITY_READY.store(true, Ordering::Relaxed);
     match start_menu_shortcut_path() {
         Some(path) => {
             if let Err(error) = write_shortcut_with_identity(&path, executable) {
@@ -181,7 +265,7 @@ fn write_shortcut_with_identity(path: &Path, executable: &Path) -> Result<(), St
     unsafe {
         // CLSID_ShellLink ({00021401-0000-0000-C000-000000000046}).
         let shell_link: IShellLinkW = CoCreateInstance(
-            &GUID::from_u128(0x00021401_0000_0000_c000_0000_0000_0046),
+            &GUID::from_u128(0x0002_1401_0000_0000_c000_0000_0000_0046),
             None,
             CLSCTX_INPROC_SERVER,
         )

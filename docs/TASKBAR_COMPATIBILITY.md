@@ -76,7 +76,7 @@ UI thread that owns the hidden message window.
 Any failure in Discover, Measure, Attach or UpdateLayout is treated as non-fatal:
 
 1. The host tears down any partial state (Detach).
-2. A structured warning is written to `%LocalAppData%\SalahTray\logs\salah.log` with the stage and
+2. A structured warning is written to `%LocalAppData%\SalahTime\logs\salah.log` with the stage and
    Win32 error code (e.g. `taskbar host: attach failed (stage=Attach, hwnd=0x…, err=5)`).
 3. The application enters **tray-only degraded mode**: tray icon, tooltip, menus, notifications,
    audio, all windows and the scheduler continue to work.

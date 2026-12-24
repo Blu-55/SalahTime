@@ -2,6 +2,7 @@
 //! tray menu, shell timers and native notifications.
 
 pub mod dialog;
+pub mod files;
 pub mod icon;
 pub mod links;
 pub mod log;

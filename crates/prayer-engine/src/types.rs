@@ -35,7 +35,7 @@ impl Lang {
 }
 
 /// Prayer names. Sunrise is shown in the schedule but is not an obligatory prayer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PrayerName {
     Fajr,
     Sunrise,
@@ -407,6 +407,132 @@ impl TaskbarStripPlacement {
             TaskbarStripPlacement::LeftEdge => "LeftEdge",
             TaskbarStripPlacement::Center => "Center",
         }
+    }
+}
+
+/// How digits are drawn in prayer times, countdowns and calendar dates. Persisted in settings
+/// by variant name; any actual conversion happens at display time only, never in stored times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum NumeralStyle {
+    #[default]
+    Western,
+    EasternArabic,
+}
+
+impl NumeralStyle {
+    pub const ALL: [NumeralStyle; 2] = [NumeralStyle::Western, NumeralStyle::EasternArabic];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            NumeralStyle::Western => "Western",
+            NumeralStyle::EasternArabic => "EasternArabic",
+        }
+    }
+
+    pub fn localization_key(self) -> String {
+        format!("NumeralStyle_{}", self.as_str())
+    }
+}
+
+/// First day of the week in calendar views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum WeekStartsOn {
+    #[default]
+    Monday,
+    Sunday,
+    Saturday,
+}
+
+impl WeekStartsOn {
+    pub const ALL: [WeekStartsOn; 3] = [
+        WeekStartsOn::Monday,
+        WeekStartsOn::Sunday,
+        WeekStartsOn::Saturday,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            WeekStartsOn::Monday => "Monday",
+            WeekStartsOn::Sunday => "Sunday",
+            WeekStartsOn::Saturday => "Saturday",
+        }
+    }
+
+    pub fn localization_key(self) -> String {
+        format!("WeekStart_{}", self.as_str())
+    }
+
+    /// Position of the first weekday counted from Monday (Monday = 0).
+    pub const fn first_weekday(self) -> usize {
+        match self {
+            WeekStartsOn::Monday => 0,
+            WeekStartsOn::Sunday => 6,
+            WeekStartsOn::Saturday => 5,
+        }
+    }
+}
+
+/// Which parts of the next prayer the taskbar widget shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TaskbarTemplate {
+    /// Prayer glyph, prayer name and countdown/time (the default Windows 11 layout).
+    #[default]
+    Full,
+    /// Prayer glyph and countdown/time only, for narrow taskbar space.
+    Compact,
+    /// Prayer name and countdown/time without the glyph.
+    TextOnly,
+}
+
+impl TaskbarTemplate {
+    pub const ALL: [TaskbarTemplate; 3] = [
+        TaskbarTemplate::Full,
+        TaskbarTemplate::Compact,
+        TaskbarTemplate::TextOnly,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TaskbarTemplate::Full => "Full",
+            TaskbarTemplate::Compact => "Compact",
+            TaskbarTemplate::TextOnly => "TextOnly",
+        }
+    }
+
+    pub fn localization_key(self) -> String {
+        format!("TaskbarTemplate_{}", self.as_str())
+    }
+}
+
+/// What a primary (left) click on the taskbar widget does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TaskbarClickAction {
+    /// Open or close the prayer flyout above the widget.
+    #[default]
+    Popup,
+    /// Open the main schedule window.
+    Schedule,
+    /// Refresh prayer times now.
+    Refresh,
+}
+
+impl TaskbarClickAction {
+    pub const ALL: [TaskbarClickAction; 3] = [
+        TaskbarClickAction::Popup,
+        TaskbarClickAction::Schedule,
+        TaskbarClickAction::Refresh,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TaskbarClickAction::Popup => "Popup",
+            TaskbarClickAction::Schedule => "Schedule",
+            TaskbarClickAction::Refresh => "Refresh",
+        }
+    }
+
+    pub fn localization_key(self) -> String {
+        format!("TaskbarClick_{}", self.as_str())
     }
 }
 

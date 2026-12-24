@@ -112,6 +112,17 @@ fn search_cancelled_before_start_returns_cancelled() {
 }
 
 #[test]
+fn search_in_strict_offline_mode_is_blocked_before_network() {
+    app_core::privacy::set_strict_offline(true);
+    let cancel = CancelToken::new();
+    let result = search("London", "", "en", &cancel);
+    app_core::privacy::set_strict_offline(false);
+    assert!(!result.success);
+    assert_eq!(result.error_key.as_deref(), Some(ErrorKeys::STRICT_OFFLINE));
+    assert!(result.results.is_empty());
+}
+
+#[test]
 fn search_invalid_json_maps_to_invalid_response() {
     let result = parse_search_response("not json", "");
     assert!(!result.success);

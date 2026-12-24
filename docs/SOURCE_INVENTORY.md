@@ -13,7 +13,7 @@ application).
 
 | Original source | Responsibility | Original deps | Rust destination | Status | Risk |
 |---|---|---|---|---|---|
-| `App.xaml` | Design system: brushes, styles, control templates, fonts, corner radii, theme swapping via `ThemeCatalog` | WPF | `crates/ui-windows/src/theme.rs` (palette structs, two themes, four accents, rounded/square switch) + Direct2D painters | replaced | Medium — visuals are custom-drawn, pixel values re-derived from XAML |
+| `App.xaml` | Design system: brushes, styles, control templates, fonts, corner radii, theme swapping via `ThemeCatalog` | WPF | `crates/ui-windows/src/theme.rs` (palette structs, six themes incl. light Daylight, eight accents, rounded/square switch) + Direct2D painters | replaced | Medium — visuals are custom-drawn, pixel values re-derived from XAML |
 | `App.xaml.cs` | Startup, single-instance mutex + event, tray creation, onboarding gate, settings save pipeline, live language/theme refresh, scheduler wiring, minute timer, retry backoff 1/5/15 min, taskbar widget recreation, shutdown | WPF, WinForms `NotifyIcon`, `Microsoft.Win32` | `apps/prayer-app/src/main.rs` + `app.rs` (controller) | replaced | High — largest behavioural surface; see `PARITY_MATRIX.md` |
 | `app.manifest` | `asInvoker`, PerMonitorV2 DPI awareness, supported OS | — | `apps/prayer-app/app.manifest` embedded with `embed-resource`/`winresource` | replaced | Low |
 | `SalahTime.csproj` | Build metadata: `SalahTime.exe`, version 2.1.2, satellite languages en/ar, content `Assets/Audio/*.wav` → `Audio/` | MSBuild | `Cargo.toml` workspace + `apps/prayer-app/build.rs`, `assets/Audio/chime.wav` copied next to exe as `Audio/chime.wav` | replaced | Low |
@@ -27,7 +27,7 @@ application).
 | `Models/Enums.cs` | `PrayerName`, `CalculationMethod` (19), `AsrSchool`, `HighLatitudeRule`, `TimeFormatPreference`, `NextPrayerDisplay`, `SoundChoice` (incl. legacy `BuiltInAdhan`), `TaskbarWidgetStyle`, `TaskbarStripPlacement` (legacy values kept), `ScheduleOrigin` | `crates/prayer-engine/src/types.rs` | ported |
 | `Models/AppSettings.cs` | `PrayerAdjustments`, `AppSettings` defaults, `HasValidCoordinates`, `Clone` | `crates/settings/src/lib.rs` | ported |
 | `Models/MethodCatalog.cs` | 19 methods → `(AlAdhanId, FajrAngle, IshaAngle, IshaIntervalMinutes)` | `crates/prayer-engine/src/method.rs` | ported |
-| `Models/ThemeCatalog.cs` | Theme names `DarkGreenGold`, `MidnightBlueGold`; accents `Emerald`, `Blue`, `Gold`, `Teal`; normalisation | `crates/settings/src/theme.rs` | ported |
+| `Models/ThemeCatalog.cs` | Theme names `DarkGreenGold`, `MidnightBlueGold` (extended with `DarkAmber`, `DarkPlum`, `DarkSlate`, `Daylight`); accents `Emerald`, `Blue`, `Gold`, `Teal` (extended with `Cyan`, `Violet`, `Rose`, `Amber`); normalisation | `crates/settings/src/theme.rs` | ported |
 | `Models/DailySchedule.cs` | Today's local wall-clock times, `Origin`, `FromCache`, `RetrievedUtc`, result type | `crates/prayer-engine/src/schedule.rs` | ported |
 | `Models/DailyTimesCache.cs` | `today.json` schema v1 (`Date`, coordinates, config, six `HH:mm` strings, `Origin`, `RetrievedUtc`) | `crates/settings/src/cache.rs` | ported |
 | `Models/ProviderModels.cs` | Error keys, `ProviderTimings`, `ProviderResult`, provider interface | `crates/prayer-engine/src/types.rs`, `crates/app-core/src/provider.rs` | ported |
@@ -50,9 +50,9 @@ application).
 | `Services/AudioService.cs` | Single-player policy, custom audio import/naming/cleanup, fallback to chime, warning keys | policy: `crates/app-core/src/audio.rs`; playback: `crates/audio-windows` (rodio) | replaced | Medium — MediaPlayer vs rodio decoding support |
 | `Services/StartupService.cs` | HKCU `Run` value `SalahTray` = `"exe" --minimized` | `crates/shell-windows/src/startup.rs` | replaced | Low |
 | `Services/TrayService.cs` | Tray icon, 60-char tooltip truncation, context menu labels, RTL | `crates/shell-windows/src/tray.rs` + `apps/prayer-app` | replaced | Medium — raw `Shell_NotifyIconW` vs WinForms wrapper |
-| `Services/AppPaths.cs` | `%LocalAppData%\SalahTray\{settings.json, today.json, audio, logs\salah.log}`; built-in audio at `<exe>\Audio\chime.wav` | `crates/shell-windows/src/paths.rs` | replaced | Low — path stays `SalahTray` for upgrades |
+| `Services/AppPaths.cs` | `%LocalAppData%\SalahTray\{settings.json, today.json, audio, logs\salah.log}`; built-in audio at `<exe>\Audio\chime.wav` | `crates/shell-windows/src/paths.rs` | replaced | Low — the app now uses `SalahTime` and migrates the legacy folder once |
 | `Services/AppInfo.cs` | Version `2.1.2`, `GitHubUrl` `https://github.com/`, compact countdown helper | `crates/app-core/src/info.rs` | ported | Low |
-| `Services/Log.cs` | `%LocalAppData%\SalahTray\logs\salah.log`, rotates at 256 KB to `salah.log.old` | `crates/shell-windows/src/log.rs` | replaced | Low |
+| `Services/Log.cs` | `%LocalAppData%\SalahTime\logs\salah.log`, rotates at 256 KB to `salah.log.old` | `crates/shell-windows/src/log.rs` | replaced | Low |
 
 ## Views (WPF → Direct2D/DirectWrite retained view layer in `crates/ui-windows`)
 

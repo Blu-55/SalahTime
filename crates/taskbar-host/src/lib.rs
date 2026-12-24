@@ -563,13 +563,7 @@ impl TaskbarHost {
                         .or_else(|| {
                             let mut with_tray = occupied.to_vec();
                             with_tray.push(tray);
-                            place_rightmost(
-                                &bounds,
-                                &with_tray,
-                                self.widget_size,
-                                gap,
-                                min_width,
-                            )
+                            place_rightmost(&bounds, &with_tray, self.widget_size, gap, min_width)
                         })
                 }
                 None => place_rightmost(&bounds, occupied, self.widget_size, gap, min_width),

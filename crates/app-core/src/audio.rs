@@ -198,19 +198,41 @@ impl AudioPolicy {
         let destination = self.custom_audio_dir.join(&file_name);
         fs::copy(source_path, &destination).map_err(|_| "InvalidAudioFile")?;
 
-        // Keep only the newest copied sound. A file still in use by the player is left alone.
-        if let Ok(entries) = fs::read_dir(&self.custom_audio_dir) {
-            for entry in entries.flatten() {
-                let old = entry.path();
-                let old_name = entry.file_name();
-                let same = old_name.to_string_lossy().eq_ignore_ascii_case(&file_name);
-                if !same && is_supported_audio_file(&old) {
-                    let _ = fs::remove_file(&old);
-                }
-            }
-        }
+        // Older imports are kept: the Settings sound card lists them and the user decides
+        // what to remove (Delete moves the file to the Recycle Bin).
 
         Ok(file_name)
+    }
+
+    /// File names of the imported custom sounds in the app audio folder, newest first.
+    pub fn custom_sound_files(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.custom_audio_dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<(SystemTime, String)> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_file() && is_supported_audio_file(&entry.path()))
+            .map(|entry| {
+                let modified = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .unwrap_or(UNIX_EPOCH);
+                (modified, entry.file_name().to_string_lossy().into_owned())
+            })
+            .collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        files.into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Path of an imported sound addressed by a plain file name, when it exists in the app
+    /// audio folder (directory separators and unknown files are rejected).
+    pub fn imported_sound_path(&self, file_name: &str) -> Option<PathBuf> {
+        let name = Path::new(file_name).file_name()?.to_str()?;
+        if name != file_name {
+            return None;
+        }
+        let path = self.custom_audio_dir.join(name);
+        (path.is_file() && is_supported_audio_file(&path)).then_some(path)
     }
 }
 

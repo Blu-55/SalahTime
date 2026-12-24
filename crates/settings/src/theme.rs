@@ -6,8 +6,17 @@ impl ThemeCatalog {
     pub const DEFAULT_THEME: &'static str = "DarkGreenGold";
     pub const DEFAULT_ACCENT: &'static str = "Emerald";
 
-    pub const THEMES: [&'static str; 2] = ["DarkGreenGold", "MidnightBlueGold"];
-    pub const ACCENTS: [&'static str; 4] = ["Emerald", "Blue", "Gold", "Teal"];
+    pub const THEMES: [&'static str; 6] = [
+        "DarkGreenGold",
+        "MidnightBlueGold",
+        "DarkAmber",
+        "DarkPlum",
+        "DarkSlate",
+        "Daylight",
+    ];
+    pub const ACCENTS: [&'static str; 8] = [
+        "Emerald", "Blue", "Gold", "Teal", "Cyan", "Violet", "Rose", "Amber",
+    ];
 
     /// Exact (ordinal) match against the theme catalogue, falling back to the default.
     pub fn normalize_theme(theme: Option<&str>) -> String {

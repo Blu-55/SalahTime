@@ -180,6 +180,13 @@ pub fn search(
     }
 
     let url = build_url(city, language);
+    // City search uses the same audited gateway as prayer-time refresh.
+    if let Err(block) = crate::privacy::check_outbound(&url, "city_search") {
+        return LocationSearchResult::fail(match block {
+            crate::privacy::OutboundBlock::StrictOffline => ErrorKeys::STRICT_OFFLINE,
+            _ => ErrorKeys::NETWORK_UNAVAILABLE,
+        });
+    }
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(REQUEST_TIMEOUT))
         .http_status_as_error(false)

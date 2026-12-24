@@ -1,8 +1,25 @@
-//! Formats prayer times and countdowns. Digits are always Western for consistent reading.
+//! Formats prayer times and countdowns. Digits are Western by default; the user can opt into
+//! Eastern Arabic digits at display time via [`localize_digits`].
 
 use chrono::{NaiveDateTime, NaiveTime, Timelike};
 
-use crate::types::{Lang, TimeFormatPreference};
+use crate::types::{Lang, NumeralStyle, TimeFormatPreference};
+
+/// Rewrites ASCII digits in already-formatted display text (times, countdowns, dates) to the
+/// chosen numeral style. Units, separators and letters are left untouched, so callers format
+/// once and apply this last at the UI boundary; stored and calculated values never change.
+pub fn localize_digits(text: &str, style: NumeralStyle) -> String {
+    match style {
+        NumeralStyle::Western => text.to_string(),
+        NumeralStyle::EasternArabic => text
+            .chars()
+            .map(|ch| match ch {
+                '0'..='9' => char::from_u32(0x0660 + (ch as u32 - '0' as u32)).unwrap_or(ch),
+                other => other,
+            })
+            .collect(),
+    }
+}
 
 /// Formats a wall-clock time according to the preference and UI language.
 ///
@@ -100,4 +117,27 @@ pub fn format_countdown_seconds(remaining_seconds: f64) -> String {
     let minutes = (total_seconds % 3600) / 60;
     let seconds = total_seconds % 60;
     format!("{hours:02}:{minutes:02}:{seconds:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digits_are_rewritten_only_for_eastern_arabic_style() {
+        assert_eq!(localize_digits("07:23", NumeralStyle::Western), "07:23");
+        assert_eq!(
+            localize_digits("07:23", NumeralStyle::EasternArabic),
+            "\u{0660}\u{0667}:\u{0662}\u{0663}"
+        );
+        assert_eq!(
+            localize_digits("1h 23m", NumeralStyle::EasternArabic),
+            "\u{0661}h \u{0662}\u{0663}m"
+        );
+        // Letters, separators and existing non-ASCII digits pass through untouched.
+        assert_eq!(
+            localize_digits("Fajr \u{0665} AM", NumeralStyle::EasternArabic),
+            "Fajr \u{0665} AM"
+        );
+    }
 }

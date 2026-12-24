@@ -31,8 +31,11 @@ use windows::Win32::UI::Accessibility::{
 
 use crate::Rect;
 
-/// How often the worker refreshes the measurement on its own.
-const MEASURE_INTERVAL: Duration = Duration::from_secs(2);
+/// How often the worker refreshes the measurement on its own. Taskbar size changes are picked
+/// up cheaply by the per-second `reposition` check and layout changes trigger `update_layout`,
+/// so this poll is only a safety net for button changes: keep it infrequent, every UI
+/// Automation query walks the whole taskbar tree cross-process.
+const MEASURE_INTERVAL: Duration = Duration::from_secs(5);
 /// After this many consecutive failed measurements the cache is dropped, so stale rectangles
 /// (for example from a taskbar that has since been rebuilt) are never used for placement.
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;

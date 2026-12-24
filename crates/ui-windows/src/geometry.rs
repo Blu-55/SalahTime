@@ -24,6 +24,23 @@ pub struct Rect {
     pub height: f32,
 }
 
+/// Splits `area` into two equal columns separated by `gap`; the first column is the reading-start
+/// one, so the pair mirrors in RTL.
+pub fn split_columns(area: Rect, gap: f32, rtl: bool) -> (Rect, Rect) {
+    let width = ((area.width - gap) / 2.0).max(0.0);
+    if rtl {
+        (
+            Rect::new(area.right() - width, area.y, width, area.height),
+            Rect::new(area.x, area.y, width, area.height),
+        )
+    } else {
+        (
+            Rect::new(area.x, area.y, width, area.height),
+            Rect::new(area.x + width + gap, area.y, width, area.height),
+        )
+    }
+}
+
 impl Rect {
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {

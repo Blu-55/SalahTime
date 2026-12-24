@@ -134,19 +134,39 @@ fn import_custom_sound_rejects_missing_and_unsupported_files() {
 }
 
 #[test]
-fn import_custom_sound_replaces_older_copied_sound() {
+fn imported_sounds_accumulate_and_are_listed_newest_first() {
     let f = Fixture::new();
     let first = f.dir.join("first.wav");
-    let second = f.dir.join("second.wav");
+    let second = f.dir.join("second.mp3");
     fs::write(&first, [1u8]).unwrap();
     fs::write(&second, [2u8]).unwrap();
 
     let first_name = f.policy.import_custom_sound(&first).expect("first");
+    std::thread::sleep(std::time::Duration::from_millis(20));
     let second_name = f.policy.import_custom_sound(&second).expect("second");
 
-    assert!(!f.audio_dir.join(&first_name).exists());
+    // Older imports stay until the user deletes them from the list.
+    assert!(f.audio_dir.join(&first_name).exists());
     assert!(f.audio_dir.join(&second_name).exists());
-    assert_eq!(fs::read_dir(&f.audio_dir).unwrap().count(), 1);
+    assert_eq!(
+        f.policy.custom_sound_files(),
+        vec![second_name.clone(), first_name.clone()]
+    );
+
+    // Only plain names inside the folder resolve; nothing escapes it.
+    assert_eq!(
+        f.policy.imported_sound_path(&second_name),
+        Some(f.audio_dir.join(&second_name))
+    );
+    assert_eq!(
+        f.policy.imported_sound_path(&format!("..\\{second_name}")),
+        None
+    );
+    assert_eq!(f.policy.imported_sound_path("missing.wav"), None);
+
+    // Unsupported files are ignored by the list.
+    fs::write(f.audio_dir.join("notes.txt"), b"x").unwrap();
+    assert_eq!(f.policy.custom_sound_files().len(), 2);
 }
 
 #[test]

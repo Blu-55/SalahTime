@@ -279,8 +279,31 @@ impl DailyPrayerService {
             self.cache_path.display(),
             Local::now().format("%Y%m%d-%H%M%S")
         );
-        if fs::rename(&self.cache_path, PathBuf::from(backup)).is_err() {
+        if fs::rename(&self.cache_path, PathBuf::from(&backup)).is_err() {
             (self.log)("Damaged cache file could not be renamed.");
+            return;
+        }
+        // Keep only the freshly renamed copy: older damaged caches are useless and would
+        // otherwise accumulate in the data folder forever.
+        let Some(directory) = self.cache_path.parent() else {
+            return;
+        };
+        let Some(name) = self.cache_path.file_name() else {
+            return;
+        };
+        let prefix = format!("{}.corrupt-", name.to_string_lossy());
+        let newest = PathBuf::from(&backup)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Ok(entries) = fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let file_name = file_name.to_string_lossy();
+                if file_name.starts_with(&prefix) && file_name != newest {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
         }
     }
 

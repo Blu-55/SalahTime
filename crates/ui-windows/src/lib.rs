@@ -2,6 +2,7 @@
 //! widget / popup.
 
 pub mod color;
+pub mod dropdown;
 pub mod geometry;
 pub mod icons;
 pub mod log;

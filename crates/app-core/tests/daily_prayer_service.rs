@@ -367,6 +367,9 @@ fn corrupt_cache_is_renamed_and_online_is_used() {
     let dir = TempDir::new();
     let cache_path = dir.join("today.json");
     fs::write(&cache_path, "{ this is not json").unwrap();
+    // Leftovers from earlier corruptions must not pile up in the data folder.
+    fs::write(dir.join("today.json.corrupt-20240101-000000"), "old").unwrap();
+    fs::write(dir.join("today.json.corrupt-20250101-000000"), "older").unwrap();
     let online = working_online();
     let service = create_service(online.clone(), working_offline(), &cache_path);
 
@@ -380,9 +383,13 @@ fn corrupt_cache_is_renamed_and_online_is_used() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
-    assert!(
-        names.iter().any(|n| n.starts_with("today.json.corrupt-")),
-        "{names:?}"
+    let damaged = names
+        .iter()
+        .filter(|n| n.starts_with("today.json.corrupt-"))
+        .count();
+    assert_eq!(
+        damaged, 1,
+        "only the newest damaged cache is kept: {names:?}"
     );
     assert!(names.iter().any(|n| n == "today.json"), "{names:?}");
 }

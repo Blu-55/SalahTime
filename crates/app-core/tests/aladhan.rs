@@ -248,6 +248,27 @@ fn strict_time_requires_two_digit_hours_and_minutes() {
 }
 
 #[test]
+fn strict_offline_mode_blocks_before_network() {
+    app_core::privacy::set_strict_offline(true);
+    let provider = AladhanProvider::new();
+    let cancel = CancelToken::new();
+    let request = ProviderRequest {
+        date: date(),
+        latitude: 51.5074,
+        longitude: -0.1278,
+        timezone: "Europe/London".into(),
+        method: CalculationMethod::MuslimWorldLeague,
+        school: AsrSchool::Standard,
+        high_latitude_rule: HighLatitudeRule::None,
+        cancel,
+    };
+    let result = provider.get_timings(&request);
+    app_core::privacy::set_strict_offline(false);
+    assert_eq!(result.unwrap_err(), ErrorKeys::STRICT_OFFLINE);
+    assert!(!app_core::privacy::strict_offline());
+}
+
+#[test]
 fn cancelled_request_is_returned_as_cancelled_without_network() {
     let provider = AladhanProvider::new();
     let cancel = CancelToken::new();

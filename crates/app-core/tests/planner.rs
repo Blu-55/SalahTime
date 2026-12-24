@@ -193,6 +193,7 @@ fn reminder_wins_when_it_is_earlier_than_an_after_reminder() {
     let plan = AlertPlan {
         reminder_minutes: 10,
         after_minutes: 10,
+        ..AlertPlan::default()
     };
     let next = find_next_event(Some(&make_schedule(day())), None, at(11, 0), plan).expect("next");
     assert_eq!(next.kind, EventKind::Reminder);
@@ -205,9 +206,32 @@ fn after_reminder_wins_when_the_prayer_has_started() {
     let plan = AlertPlan {
         reminder_minutes: 10,
         after_minutes: 10,
+        ..AlertPlan::default()
     };
     let next = find_next_event(Some(&make_schedule(day())), None, at(12, 0), plan).expect("next");
     assert_eq!(next.kind, EventKind::After);
+    assert_eq!(next.prayer, PrayerName::Dhuhr);
+}
+
+#[test]
+fn disabled_prayer_alert_is_skipped_but_its_reminder_stays() {
+    // At 11:00 with Fajr and Dhuhr alerts off, the next prayer event is Asr...
+    let plan = AlertPlan {
+        prayer_alerts: [false, false, true, true, true],
+        ..AlertPlan::default()
+    };
+    let next = find_next_event(Some(&make_schedule(day())), None, at(11, 0), plan).expect("next");
+    assert_eq!(next.kind, EventKind::Prayer);
+    assert_eq!(next.prayer, PrayerName::Asr);
+
+    // ...while a reminder still fires for a disabled prayer.
+    let plan = AlertPlan {
+        reminder_minutes: 10,
+        after_minutes: 0,
+        prayer_alerts: [false; 5],
+    };
+    let next = find_next_event(Some(&make_schedule(day())), None, at(11, 0), plan).expect("next");
+    assert_eq!(next.kind, EventKind::Reminder);
     assert_eq!(next.prayer, PrayerName::Dhuhr);
 }
 

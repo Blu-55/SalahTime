@@ -197,6 +197,15 @@ impl AladhanProvider {
             request.school,
             request.high_latitude_rule,
         );
+        // Outbound requests go through the privacy gateway: Strict Offline Mode blocks here,
+        // before any transport is created, and only allowlisted HTTPS provider hosts pass.
+        if let Err(block) = crate::privacy::check_outbound(&url, "prayer_refresh") {
+            return Err(match block {
+                crate::privacy::OutboundBlock::StrictOffline => ErrorKeys::STRICT_OFFLINE,
+                _ => ErrorKeys::NETWORK_UNAVAILABLE,
+            }
+            .into());
+        }
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(REQUEST_TIMEOUT))
             .http_status_as_error(false)

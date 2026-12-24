@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use prayer_engine::{
-    AsrSchool, CalculationMethod, HighLatitudeRule, NextPrayerDisplay, SoundChoice,
-    TaskbarSide, TaskbarStripPlacement, TaskbarWidgetStyle, TimeFormatPreference,
+    AsrSchool, CalculationMethod, HighLatitudeRule, NextPrayerDisplay, SoundChoice, TaskbarSide,
+    TaskbarStripPlacement, TaskbarWidgetStyle, TimeFormatPreference,
 };
 use serde_json::Value;
 use settings::theme::ThemeCatalog;
@@ -84,6 +84,7 @@ fn appearance_settings_survive_save_and_load() {
         Theme: "MidnightBlueGold".into(),
         AccentColor: "Gold".into(),
         RoundedCorners: false,
+        ShowCards: false,
         ..AppSettings::default()
     };
     service.save(&settings).expect("save");
@@ -93,6 +94,7 @@ fn appearance_settings_survive_save_and_load() {
     assert_eq!(loaded.Theme, "MidnightBlueGold");
     assert_eq!(loaded.AccentColor, "Gold");
     assert!(!loaded.RoundedCorners);
+    assert!(!loaded.ShowCards);
 }
 
 #[test]
@@ -101,6 +103,7 @@ fn defaults_use_dark_green_gold_with_rounded_corners() {
     assert_eq!(settings.Theme, "DarkGreenGold");
     assert_eq!(settings.AccentColor, "Emerald");
     assert!(settings.RoundedCorners);
+    assert!(settings.ShowCards);
     assert_eq!(settings.clone().Theme, "DarkGreenGold");
 }
 
@@ -347,7 +350,7 @@ fn migrate_previous_default_taskbar_position_moves_to_left_edge() {
 
     let migrated = settings::service::Migrate(previous);
 
-    assert_eq!(migrated.SchemaVersion, 3);
+    assert_eq!(migrated.SchemaVersion, 8);
     assert_eq!(
         migrated.TaskbarStripPlacement,
         TaskbarStripPlacement::LeftEdge
@@ -364,15 +367,170 @@ fn migrate_version_3_moves_the_widget_to_the_middle_of_the_taskbar() {
 
     let migrated = settings::service::Migrate(previous);
 
-    assert_eq!(migrated.SchemaVersion, 3);
+    assert_eq!(migrated.SchemaVersion, 8);
     assert_eq!(migrated.TaskbarSide, TaskbarSide::Center);
 
     // An explicit Center choice from a newer file is preserved.
     let mut current = london_settings();
-    current.SchemaVersion = 3;
+    current.SchemaVersion = 4;
     current.TaskbarSide = TaskbarSide::Center;
     let migrated = settings::service::Migrate(current);
     assert_eq!(migrated.TaskbarSide, TaskbarSide::Center);
+}
+
+/// Schema version 4 adds Strict Offline Mode; older files migrate it to off and the choice of a
+/// current file is preserved. The field also round-trips through JSON.
+#[test]
+fn migrate_version_4_adds_strict_offline_mode_defaulting_off() {
+    let mut previous = london_settings();
+    previous.SchemaVersion = 3;
+    previous.StrictOfflineMode = true;
+    let migrated = settings::service::Migrate(previous);
+    assert_eq!(migrated.SchemaVersion, 8);
+    assert!(!migrated.StrictOfflineMode);
+
+    let mut current = london_settings();
+    current.StrictOfflineMode = true;
+    let migrated = settings::service::Migrate(current.clone());
+    assert!(migrated.StrictOfflineMode);
+    let json = serde_json::to_string(&current).unwrap();
+    assert!(json.contains("\"StrictOfflineMode\":true"));
+    let parsed = AppSettings::from_json_value(&serde_json::from_str(&json).unwrap()).unwrap();
+    assert!(parsed.StrictOfflineMode);
+    assert!(!AppSettings::default().StrictOfflineMode);
+}
+
+/// Schema version 5 adds numeral style, high contrast and taskbar widget template/click action.
+/// Older files migrate to the shipped defaults; a current file keeps the user's choices.
+#[test]
+fn migrate_version_5_adds_display_and_widget_preferences_defaulting_to_shipped_behaviour() {
+    use prayer_engine::{NumeralStyle, TaskbarClickAction, TaskbarTemplate};
+
+    let mut previous = london_settings();
+    previous.SchemaVersion = 4;
+    previous.NumeralStyle = NumeralStyle::EasternArabic;
+    previous.HighContrast = true;
+    previous.TaskbarTemplate = TaskbarTemplate::Compact;
+    previous.TaskbarClickAction = TaskbarClickAction::Schedule;
+    let migrated = settings::service::Migrate(previous);
+    assert_eq!(migrated.SchemaVersion, 8);
+    assert_eq!(migrated.NumeralStyle, NumeralStyle::Western);
+    assert!(!migrated.HighContrast);
+    assert_eq!(migrated.TaskbarTemplate, TaskbarTemplate::Full);
+    assert_eq!(migrated.TaskbarClickAction, TaskbarClickAction::Popup);
+
+    let mut current = london_settings();
+    current.NumeralStyle = NumeralStyle::EasternArabic;
+    current.HighContrast = true;
+    current.TaskbarTemplate = TaskbarTemplate::TextOnly;
+    current.TaskbarClickAction = TaskbarClickAction::Refresh;
+    let migrated = settings::service::Migrate(current.clone());
+    assert_eq!(migrated.SchemaVersion, 8);
+    assert_eq!(migrated.NumeralStyle, current.NumeralStyle);
+    assert_eq!(migrated.HighContrast, current.HighContrast);
+    assert_eq!(migrated.TaskbarTemplate, current.TaskbarTemplate);
+    assert_eq!(migrated.TaskbarClickAction, current.TaskbarClickAction);
+    assert_eq!(migrated.StrictOfflineMode, current.StrictOfflineMode);
+
+    // Values round-trip through JSON by name and survive a full normalize/save/load cycle.
+    let json = serde_json::to_string(&current).unwrap();
+    assert!(json.contains("\"NumeralStyle\":\"EasternArabic\""));
+    assert!(json.contains("\"TaskbarTemplate\":\"TextOnly\""));
+    assert!(json.contains("\"TaskbarClickAction\":\"Refresh\""));
+    let parsed = AppSettings::from_json_value(&serde_json::from_str(&json).unwrap()).unwrap();
+    assert_eq!(parsed.NumeralStyle, NumeralStyle::EasternArabic);
+    assert!(parsed.HighContrast);
+    assert_eq!(parsed.TaskbarTemplate, TaskbarTemplate::TextOnly);
+    assert_eq!(parsed.TaskbarClickAction, TaskbarClickAction::Refresh);
+    let normalized = normalize(parsed);
+    assert_eq!(normalized.NumeralStyle, NumeralStyle::EasternArabic);
+    assert!(normalized.HighContrast);
+    assert_eq!(normalized.TaskbarTemplate, TaskbarTemplate::TextOnly);
+    assert_eq!(normalized.TaskbarClickAction, TaskbarClickAction::Refresh);
+}
+
+/// Schema version 6 adds the calendar week-start preference; Monday matches the shipped
+/// Monday-first calendar, so existing installs see no change.
+#[test]
+fn migrate_version_6_adds_week_start_defaulting_to_monday() {
+    use prayer_engine::WeekStartsOn;
+
+    let mut previous = london_settings();
+    previous.SchemaVersion = 5;
+    previous.WeekStartsOn = WeekStartsOn::Sunday;
+    let migrated = settings::service::Migrate(previous);
+    assert_eq!(migrated.SchemaVersion, 8);
+    assert_eq!(migrated.WeekStartsOn, WeekStartsOn::Monday);
+
+    let mut current = london_settings();
+    current.WeekStartsOn = WeekStartsOn::Saturday;
+    let migrated = settings::service::Migrate(current.clone());
+    assert_eq!(migrated.WeekStartsOn, WeekStartsOn::Saturday);
+    let json = serde_json::to_string(&current).unwrap();
+    assert!(json.contains("\"WeekStartsOn\":\"Saturday\""));
+    let parsed = AppSettings::from_json_value(&serde_json::from_str(&json).unwrap()).unwrap();
+    assert_eq!(parsed.WeekStartsOn, WeekStartsOn::Saturday);
+}
+
+/// Schema version 8 splits the prayer-time alert into per-prayer switches and adds the
+/// pre/after reminder sounds.
+#[test]
+fn migrate_version_8_adds_per_prayer_alerts_and_sounds() {
+    let mut previous = london_settings();
+    previous.SchemaVersion = 7;
+    previous.PrayerTimeNotificationEnabled = false;
+    let migrated = settings::service::Migrate(previous);
+    assert_eq!(migrated.SchemaVersion, 8);
+    assert!(
+        !migrated.AlertPrayers.any(),
+        "master off disables every prayer"
+    );
+    assert!(migrated.SoundPrayers.any());
+    assert!(!migrated.PrePrayerSound);
+    assert!(!migrated.AfterPrayerSound);
+
+    // A master switch left on keeps every prayer alert (the shipped behaviour).
+    let mut previous = london_settings();
+    previous.SchemaVersion = 7;
+    let migrated = settings::service::Migrate(previous);
+    assert!(migrated.AlertPrayers.any());
+
+    // The per-prayer switches round-trip through JSON.
+    let mut current = london_settings();
+    current
+        .AlertPrayers
+        .set(prayer_engine::PrayerName::Fajr, false);
+    current.PrePrayerSound = true;
+    let json = serde_json::to_string(&current).unwrap();
+    assert!(json.contains("\"AlertPrayers\""));
+    let parsed = AppSettings::from_json_value(&serde_json::from_str(&json).unwrap()).unwrap();
+    assert_eq!(parsed.AlertPrayers, current.AlertPrayers);
+    assert_eq!(parsed.SoundPrayers, current.SoundPrayers);
+    assert!(parsed.PrePrayerSound);
+}
+
+/// Schema version 7 adds the card ("boxes") toggle; existing installs keep the boxes on and a
+/// current file keeps the user's choice.
+#[test]
+fn migrate_version_7_adds_show_cards_defaulting_on() {
+    let mut previous = london_settings();
+    previous.SchemaVersion = 6;
+    previous.ShowCards = false;
+    let migrated = settings::service::Migrate(previous);
+    assert_eq!(migrated.SchemaVersion, 8);
+    assert!(migrated.ShowCards);
+
+    let mut current = london_settings();
+    current.ShowCards = false;
+    let migrated = settings::service::Migrate(current.clone());
+    assert!(!migrated.ShowCards);
+    let json = serde_json::to_string(&current).unwrap();
+    assert!(json.contains("\"ShowCards\":false"));
+    let parsed = AppSettings::from_json_value(&serde_json::from_str(&json).unwrap()).unwrap();
+    assert!(!parsed.ShowCards);
+    // Missing from an older file: defaults to on.
+    let legacy = AppSettings::from_json_value(&serde_json::json!({"SchemaVersion": 7})).unwrap();
+    assert!(legacy.ShowCards);
 }
 
 /// Deviation D-07: the original `Normalize` resets any placement to `LeftEdge` unconditionally, so

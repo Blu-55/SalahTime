@@ -25,12 +25,25 @@ pub struct ScheduledEvent {
 
 /// Which alert stages are armed, in minutes relative to each prayer time. A value of 0 disables
 /// that stage.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlertPlan {
     /// Minutes before each prayer at which the pre-prayer reminder fires (0 = off).
     pub reminder_minutes: i32,
     /// Minutes after each prayer at which the after-prayer reminder fires (0 = off).
     pub after_minutes: i32,
+    /// Which prayers arm their prayer-time alert, in [`OBLIGATORY_PRAYERS`] order. A disabled
+    /// prayer schedules no prayer event (reminders stay independent).
+    pub prayer_alerts: [bool; 5],
+}
+
+impl Default for AlertPlan {
+    fn default() -> Self {
+        Self {
+            reminder_minutes: 0,
+            after_minutes: 0,
+            prayer_alerts: [true; 5],
+        }
+    }
 }
 
 /// The five obligatory prayers in scheduling order. Sunrise is never scheduled.
@@ -68,8 +81,12 @@ pub fn find_next_event(
             None => true,
             Some(current) => due < current,
         };
+        let alert_on = OBLIGATORY_PRAYERS
+            .iter()
+            .position(|candidate| *candidate == prayer)
+            .is_some_and(|index| plan.prayer_alerts[index]);
 
-        if prayer_time > now && earlier(prayer_time, best_due) {
+        if alert_on && prayer_time > now && earlier(prayer_time, best_due) {
             best_due = Some(prayer_time);
             best = Some(ScheduledEvent {
                 prayer,
