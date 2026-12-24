@@ -13,7 +13,17 @@ use crate::window::{Screen, UiEvent};
 
 pub const AUTO_HIDE: Duration = Duration::from_secs(25);
 pub const TOAST_WIDTH: f32 = 400.0;
-pub const TOAST_HEIGHT: f32 = 120.0;
+pub const TOAST_HEIGHT: f32 = 152.0;
+
+/// Maps the element clicked on a toast to the action it performs. Anything that is not one of
+/// the toast buttons (including the empty area) dismisses the notification.
+pub fn toast_action(clicked: Option<ui::Id>) -> UiAction {
+    match clicked {
+        Some(id) if id == ui::Id::new("toast-open") => UiAction::OpenSchedule,
+        Some(id) if id == ui::Id::new("toast-stop") => UiAction::StopSound,
+        _ => UiAction::Close(WindowKind::Toast),
+    }
+}
 
 /// One notification. Recreated for every notification, so the text is fixed at creation.
 pub struct ToastScreen {
@@ -76,7 +86,7 @@ impl Screen for ToastScreen {
         } else {
             Rect::new(card.x + 1.0, card.y + 1.0, strip_width, card.height - 2.0)
         };
-        p.fill_rect(strip, theme.accent.normal);
+        p.fill_rect(strip, theme.gold);
 
         let badge_size = 56.0;
         let badge_x = if rtl {
@@ -92,7 +102,9 @@ impl Screen for ToastScreen {
         );
         ui::decorative_star(p, &theme, badge, 1.4);
         match self.glyph {
-            Some(glyph) => ui::draw_glyph(p, glyph, badge.center(), badge_size * 0.42),
+            Some(glyph) => {
+                ui::draw_glyph_themed(p, &theme, glyph, badge.center(), badge_size * 0.42)
+            }
             None => {
                 let points = crate::icons::star_points(
                     badge.center().0,
@@ -137,10 +149,42 @@ impl Screen for ToastScreen {
                 content_x,
                 card.y + 24.0 + title_height,
                 content_width,
-                card.height - 30.0 - title_height,
+                (card.height - 70.0 - title_height).max(20.0),
             ),
             &body_style,
         );
+
+        // Action row: open the schedule, stop the adhan/chime, or dismiss.
+        let button_row = Rect::new(card.x + 18.0, card.bottom() - 38.0, card.width - 36.0, 26.0);
+        let entries = [
+            (ui::Id::new("toast-open"), shared.text("ToastOpen")),
+            (ui::Id::new("toast-stop"), shared.text("ToastStopSound")),
+            (ui::Id::new("toast-dismiss"), shared.text("ToastDismiss")),
+        ];
+        let mut cursor = if rtl {
+            button_row.right()
+        } else {
+            button_row.x
+        };
+        for (id, label) in entries {
+            let width = 96.0;
+            let rect = if rtl {
+                Rect::new(cursor - width, button_row.y, width, button_row.height)
+            } else {
+                Rect::new(cursor, button_row.y, width, button_row.height)
+            };
+            ui::button(
+                p,
+                &theme,
+                &mut self.interaction,
+                id,
+                rect,
+                &label,
+                ui::ButtonKind::Ghost,
+                rtl,
+            );
+            cursor += if rtl { -(width + 8.0) } else { width + 8.0 };
+        }
 
         // Close glyph, top trailing corner.
         let close_center = if rtl {
@@ -174,7 +218,7 @@ impl Screen for ToastScreen {
         let mut actions = Vec::new();
         match event {
             UiEvent::LeftUp { .. } | UiEvent::DoubleClick { .. } => {
-                actions.push(UiAction::Close(WindowKind::Toast))
+                actions.push(toast_action(self.interaction.clicked))
             }
             UiEvent::Timer { .. } if self.expired() => {
                 actions.push(UiAction::Close(WindowKind::Toast))
@@ -208,5 +252,22 @@ mod tests {
         let toast = ToastScreen::new("Title", "Body", None);
         assert!(!toast.expired());
         assert_eq!(AUTO_HIDE, Duration::from_secs(25));
+    }
+
+    #[test]
+    fn toast_buttons_map_to_their_actions_and_elsewhere_dismisses() {
+        assert_eq!(
+            toast_action(Some(ui::Id::new("toast-open"))),
+            UiAction::OpenSchedule
+        );
+        assert_eq!(
+            toast_action(Some(ui::Id::new("toast-stop"))),
+            UiAction::StopSound
+        );
+        assert_eq!(
+            toast_action(Some(ui::Id::new("toast"))),
+            UiAction::Close(WindowKind::Toast)
+        );
+        assert_eq!(toast_action(None), UiAction::Close(WindowKind::Toast));
     }
 }

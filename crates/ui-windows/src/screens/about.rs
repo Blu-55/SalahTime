@@ -8,10 +8,12 @@ use crate::theme::Theme;
 use crate::ui::{self, ButtonKind, Id, Interaction};
 use crate::window::{Screen, UiEvent};
 
-pub const APP_VERSION: &str = "2.1.2";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_URL: &str = "https://github.com/";
 
 /// Draws the About content (star artwork + name, version, description, links).
+/// Returns the requested actions and the height the content actually used, so the hosting page
+/// only scrolls when the content genuinely does not fit.
 pub fn paint_about_content(
     p: &mut Painter,
     theme: &Theme,
@@ -19,7 +21,7 @@ pub fn paint_about_content(
     rect: Rect,
     rtl: bool,
     interaction: Option<&mut Interaction>,
-) -> Vec<UiAction> {
+) -> (Vec<UiAction>, f32) {
     let mut actions = Vec::new();
     let mut interaction = interaction;
     let mut column = crate::geometry::Column::new(rect, rtl);
@@ -109,7 +111,8 @@ pub fn paint_about_content(
             button_width + 8.0
         };
     }
-    actions
+    let used_height = (rect.height - column.remaining().height).max(0.0);
+    (actions, used_height)
 }
 
 /// Paints the modal Credits dialog (dim backdrop + centred card) over `full` and registers a
@@ -191,12 +194,13 @@ impl Screen for AboutScreen {
         let rtl = shared.rtl();
         let full = Rect::from_size(p.size());
         p.clear(theme.palette.sidebar);
+        ui::app_background(p, &theme, full);
         self.interaction.begin_frame();
 
         let card = full.inset(Insets::all(10.0));
-        p.fill_round_rect(card, theme.radius_card, theme.palette.card);
-        p.stroke_round_rect(card, theme.radius_card, theme.gold, 1.0);
-        ui::pattern_background(p, &theme, card, 56.0, 0.08);
+        if ui::card(p, &theme, card, theme.palette.card, theme.gold) {
+            ui::pattern_background(p, &theme, card, 56.0, 0.08);
+        }
 
         let inner = card.inset(Insets::symmetric(28.0, 24.0));
         if self.credits_open {
@@ -205,12 +209,12 @@ impl Screen for AboutScreen {
             if self.interaction.was_clicked(Id::new("credits_dismiss")) {
                 self.credits_open = false;
             } else {
-                paint_about_content(p, &theme, shared, inner, rtl, None);
+                let _ = paint_about_content(p, &theme, shared, inner, rtl, None);
                 paint_credits_modal(p, &theme, shared, full, rtl, &mut self.interaction);
                 return Vec::new();
             }
         }
-        let mut actions =
+        let (mut actions, _) =
             paint_about_content(p, &theme, shared, inner, rtl, Some(&mut self.interaction));
         if actions.contains(&UiAction::OpenCredits) {
             actions.retain(|action| *action != UiAction::OpenCredits);

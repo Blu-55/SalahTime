@@ -228,14 +228,14 @@ pub fn button(
     let (fill, border, text_color, weight) = match kind {
         ButtonKind::Primary => (
             if pressed {
-                theme.accent.deep
+                theme.gold.blend(crate::color::Color::BLACK, 0.18)
             } else if hovered {
-                theme.accent.hover
+                theme.bright_gold
             } else {
-                theme.accent.normal
+                theme.gold
             },
-            theme.accent.normal,
-            crate::color::Color::rgb(0x06120D),
+            theme.gold,
+            theme.on_accent,
             600,
         ),
         ButtonKind::Secondary => (
@@ -268,9 +268,9 @@ pub fn button(
             crate::color::Color::TRANSPARENT,
             crate::color::Color::TRANSPARENT,
             if hovered {
-                theme.accent.hover
+                theme.bright_gold
             } else {
-                theme.accent.normal
+                theme.gold
             },
             400,
         ),
@@ -315,12 +315,12 @@ pub fn checkbox(
         box_size,
     );
     let border = if checked || hovered {
-        theme.accent.normal
+        theme.gold
     } else {
         theme.palette.border
     };
     if checked {
-        p.fill_round_rect(box_rect, theme.radius_small, theme.accent.normal);
+        p.fill_round_rect(box_rect, theme.radius_small, theme.gold);
     } else {
         p.fill_round_rect(box_rect, theme.radius_small, theme.palette.field);
     }
@@ -331,7 +331,7 @@ pub fn checkbox(
             (box_rect.x + 7.0, box_rect.y + 12.5),
             (box_rect.x + 14.0, box_rect.y + 4.5),
         ];
-        p.polyline(&tick, crate::color::Color::rgb(0x06120D), 2.0);
+        p.polyline(&tick, theme.on_accent, 2.0);
     }
     let label_x = if rtl { rect.x } else { box_x + box_size + 9.0 };
     let label_rect = Rect::new(label_x, rect.y, rect.width - box_size - 9.0, rect.height);
@@ -341,6 +341,140 @@ pub fn checkbox(
         .rtl(rtl)
         .wrap(false);
     p.text(label, label_rect, &style);
+    hovered
+}
+
+/// Left edge for a 14 px inline hint icon that follows a checkbox label.
+/// The label is left-aligned after the box in LTR and right-aligned before it in RTL
+/// (DirectWrite `LEADING` follows the paragraph direction), so the icon goes on the far side
+/// of the text in each case.
+pub fn checkbox_hint_x(p: &mut Painter, theme: &Theme, rect: Rect, label: &str, rtl: bool) -> f32 {
+    let style = TextStyle::new(13.0, theme.palette.text_primary)
+        .rtl(rtl)
+        .wrap(false);
+    let width = p.measure(label, &style, rect.width).width;
+    if rtl {
+        (rect.right() - 27.0 - width - 8.0 - 14.0).max(rect.x)
+    } else {
+        (rect.x + 27.0 + width + 8.0).min(rect.right() - 14.0)
+    }
+}
+
+/// Wraps a technical left-to-right run (a date, coordinates, a file name) in a Unicode LTR
+/// isolate, so it keeps its internal order inside a right-to-left sentence.
+pub fn isolate_ltr(text: &str) -> String {
+    format!("\u{2066}{text}\u{2069}")
+}
+
+/// Wraps arbitrary text in a first-strong isolate: Arabic keeps its RTL order while
+/// Latin/digits keep theirs (used for editable fields in RTL).
+pub fn isolate_auto(text: &str) -> String {
+    format!("\u{2068}{text}\u{2069}")
+}
+
+/// Compact checkbox for dense horizontal rows (for example the per-prayer alert and sound
+/// switches): a 16 px box and an 11 px label. Returns hover state like [`checkbox`].
+#[allow(clippy::too_many_arguments)]
+pub fn checkbox_compact(
+    p: &mut Painter,
+    theme: &Theme,
+    interaction: &mut Interaction,
+    id: Id,
+    rect: Rect,
+    checked: bool,
+    label: &str,
+    rtl: bool,
+) -> bool {
+    interaction.register(id, rect);
+    let hovered = interaction.hovered(id);
+    let box_size = 16.0;
+    let box_x = if rtl { rect.right() - box_size } else { rect.x };
+    let box_rect = Rect::new(
+        box_x,
+        rect.y + (rect.height - box_size) / 2.0,
+        box_size,
+        box_size,
+    );
+    let border = if checked || hovered {
+        theme.gold
+    } else {
+        theme.palette.border
+    };
+    if checked {
+        p.fill_round_rect(box_rect, theme.radius_small, theme.gold);
+    } else {
+        p.fill_round_rect(box_rect, theme.radius_small, theme.palette.field);
+    }
+    p.stroke_round_rect(box_rect, theme.radius_small, border, 1.0);
+    if checked {
+        let tick = [
+            (box_rect.x + 3.0, box_rect.y + 8.0),
+            (box_rect.x + 6.5, box_rect.y + 11.0),
+            (box_rect.x + 12.0, box_rect.y + 4.0),
+        ];
+        p.polyline(&tick, theme.on_accent, 1.8);
+    }
+    let label_x = if rtl { rect.x } else { box_x + box_size + 5.0 };
+    let label_rect = Rect::new(label_x, rect.y, rect.width - box_size - 5.0, rect.height);
+    p.text(
+        label,
+        label_rect,
+        &TextStyle::new(11.0, theme.palette.text_primary)
+            .align(HAlign::Start)
+            .valign(VAlign::Center)
+            .rtl(rtl)
+            .wrap(false),
+    );
+    hovered
+}
+
+/// Paints a radio row (ring + label) and registers the whole row as the hit region.
+#[allow(clippy::too_many_arguments)]
+pub fn radio(
+    p: &mut Painter,
+    theme: &Theme,
+    interaction: &mut Interaction,
+    id: Id,
+    rect: Rect,
+    selected: bool,
+    label: &str,
+    rtl: bool,
+) -> bool {
+    interaction.register(id, rect);
+    let hovered = interaction.hovered(id);
+    let center = (
+        if rtl {
+            rect.right() - 9.0
+        } else {
+            rect.x + 9.0
+        },
+        rect.y + rect.height / 2.0,
+    );
+    p.stroke_ellipse(
+        center,
+        8.0,
+        8.0,
+        if selected || hovered {
+            theme.gold
+        } else {
+            theme.palette.border
+        },
+        1.2,
+    );
+    if selected {
+        p.fill_ellipse(center, 4.0, 4.0, theme.gold);
+    }
+    let style = TextStyle::new(13.0, theme.palette.text_primary)
+        .align(HAlign::Start)
+        .valign(VAlign::Center)
+        .rtl(rtl)
+        .wrap(false);
+    let text_rect = if rtl {
+        Rect::new(rect.x, rect.y, rect.width - 26.0, rect.height)
+    } else {
+        Rect::new(rect.x + 26.0, rect.y, rect.width - 26.0, rect.height)
+    };
+    p.text(label, text_rect, &style);
     hovered
 }
 
@@ -364,7 +498,7 @@ pub fn combo(
         rect,
         radius,
         if hovered {
-            theme.accent.deep
+            theme.gold
         } else {
             theme.palette.border
         },
@@ -385,7 +519,7 @@ pub fn combo(
     p.polyline(
         &points,
         if hovered {
-            theme.accent.normal
+            theme.gold
         } else {
             theme.palette.text_muted
         },
@@ -405,7 +539,9 @@ pub fn combo(
     chevron_rect
 }
 
-/// One row of an open combo dropdown. Returns true when it was clicked.
+/// One row of an open combo dropdown. `clip` is the visible list area: only the part of the row
+/// inside it is clickable, so rows scrolled out of view cannot swallow clicks. Returns true when
+/// it was clicked.
 #[allow(clippy::too_many_arguments)]
 pub fn combo_item(
     p: &mut Painter,
@@ -413,14 +549,18 @@ pub fn combo_item(
     interaction: &mut Interaction,
     id: Id,
     rect: Rect,
+    clip: Rect,
     label: &str,
     selected: bool,
     rtl: bool,
 ) -> bool {
-    interaction.register(id, rect);
+    let Some(visible) = rect.intersect(clip) else {
+        return false;
+    };
+    interaction.register(id, visible);
     let hovered = interaction.hovered(id);
     if selected {
-        p.fill_round_rect(rect, theme.radius_small, theme.accent.deep);
+        p.fill_round_rect(rect, theme.radius_small, theme.selected_fill);
     } else if hovered {
         p.fill_round_rect(rect, theme.radius_small, theme.palette.secondary_hover);
     }
@@ -461,7 +601,7 @@ pub fn slider(
     } else {
         Rect::new(track.x, track.y, track.width * clamped, track.height)
     };
-    p.fill_round_rect(filled, 3.0, theme.accent.normal);
+    p.fill_round_rect(filled, 3.0, theme.gold);
     let thumb_x = if rtl {
         track.right() - track.width * clamped
     } else {
@@ -508,7 +648,7 @@ pub fn text_field(
         rect,
         radius,
         if focused {
-            theme.accent.normal
+            theme.gold
         } else {
             theme.palette.border
         },
@@ -520,14 +660,19 @@ pub fn text_field(
     } else {
         (text, theme.palette.text_primary)
     };
+    let shown = if rtl {
+        isolate_auto(shown)
+    } else {
+        shown.to_string()
+    };
     let style = TextStyle::new(13.0, color)
         .align(HAlign::Start)
         .valign(VAlign::Center)
         .rtl(rtl)
         .wrap(false);
-    p.text(shown, inner, &style);
+    p.text(&shown, inner, &style);
     if focused {
-        let measured = p.measure(shown, &style, inner.width);
+        let measured = p.measure(&shown, &style, inner.width);
         let caret_x = if rtl {
             inner.right() - measured.width.min(inner.width)
         } else {
@@ -536,24 +681,29 @@ pub fn text_field(
         p.line(
             (caret_x, rect.y + 8.0),
             (caret_x, rect.bottom() - 8.0),
-            theme.accent.normal,
+            theme.gold,
             1.0,
         );
     }
 }
 
-/// Paints a card surface.
+/// Paints a card surface. Returns false when cards are turned off in Appearance, in which case
+/// nothing is drawn and the patterned background shows through.
 pub fn card(
     p: &mut Painter,
     theme: &Theme,
     rect: Rect,
     fill: crate::color::Color,
     border: crate::color::Color,
-) {
+) -> bool {
+    if !theme.show_cards {
+        return false;
+    }
     p.fill_round_rect(rect, theme.radius_card, fill);
     if border.a > 0 {
         p.stroke_round_rect(rect, theme.radius_card, border, 1.0);
     }
+    true
 }
 
 /// Places a square of `size` horizontally aligned inside `area`, vertically centred.
@@ -589,30 +739,66 @@ pub fn diamond_divider(p: &mut Painter, theme: &Theme, rect: Rect) {
     p.stroke_path(&icons::polygon_path(&points), theme.gold, 1.3);
 }
 
-/// Faint eight-point tessellation behind the schedule hero.
+/// Faint eight-point tessellation behind the schedule hero and across the app background.
+/// All tiles are stroked as one geometry so full-window backgrounds stay cheap to paint.
 pub fn pattern_background(p: &mut Painter, theme: &Theme, rect: Rect, tile: f32, opacity: f32) {
+    if rect.width <= 0.0 || rect.height <= 0.0 || tile <= 0.0 {
+        return;
+    }
     p.push_clip(rect);
+    // Dark accent lines need a touch more opacity on light surfaces to read as a subtle pattern.
+    let opacity = if theme.is_light() {
+        opacity * 1.3
+    } else {
+        opacity
+    };
     let color = theme.gold.alpha(opacity);
+    // The tile geometry is identical for every tile: build it once instead of per tile
+    // (the pattern repaints with the whole window every second, so this used to re-run
+    // thousands of trig calls and allocations per frame).
+    let tile_paths = icons::pattern_paths(tile);
+    let per_tile: usize = tile_paths.iter().map(Vec::len).sum();
+    let columns = (rect.width / tile).ceil().max(1.0) as usize;
+    let rows = (rect.height / tile).ceil().max(1.0) as usize;
+    let mut combined: Vec<PathCommand> = Vec::with_capacity(rows * columns * per_tile);
     let mut y = rect.y;
     while y < rect.bottom() {
         let mut x = rect.x;
         while x < rect.right() {
-            for path in icons::pattern_paths(tile) {
-                let moved: Vec<PathCommand> = path
-                    .into_iter()
-                    .map(|command| match command {
+            for path in &tile_paths {
+                for command in path {
+                    combined.push(match *command {
                         PathCommand::MoveTo(px, py) => PathCommand::MoveTo(px + x, py + y),
                         PathCommand::LineTo(px, py) => PathCommand::LineTo(px + x, py + y),
-                        other => other,
-                    })
-                    .collect();
-                p.stroke_path(&moved, color, 0.8);
+                        PathCommand::Arc {
+                            rx,
+                            ry,
+                            sweep_clockwise,
+                            large_arc,
+                            end,
+                        } => PathCommand::Arc {
+                            rx,
+                            ry,
+                            sweep_clockwise,
+                            large_arc,
+                            end: (end.0 + x, end.1 + y),
+                        },
+                        PathCommand::Close => PathCommand::Close,
+                    });
+                }
             }
             x += tile;
         }
         y += tile;
     }
+    p.stroke_path(&combined, color, 0.8);
     p.pop_clip();
+}
+
+/// Standard background pattern drawn behind the app content. It follows the chosen accent
+/// colour and stays subtle so text and controls remain readable when cards are turned off.
+pub fn app_background(p: &mut Painter, theme: &Theme, rect: Rect) {
+    pattern_background(p, theme, rect, 64.0, 0.07);
 }
 
 /// Decorative nested eight-point star (used in the hero and About artwork).
@@ -634,13 +820,39 @@ pub fn prayer_star(p: &mut Painter, theme: &Theme, rect: Rect, glyph: Option<Gly
         p.stroke_path(&path, theme.gold, 1.8 * scale);
     }
     if let Some(glyph) = glyph {
-        draw_glyph(p, glyph, (cx, cy), size * 0.42);
+        draw_glyph_themed(p, theme, glyph, (cx, cy), size * 0.42);
     }
 }
 
 /// Draws a prayer glyph centred at `center` with the given box size.
 pub fn draw_glyph(p: &mut Painter, glyph: Glyph, center: (f32, f32), size: f32) {
-    let color = glyph.color();
+    draw_glyph_colored(p, glyph, glyph.color(), center, size);
+}
+
+/// Theme-aware glyph: darkens the fixed warm glyph palette on light surfaces so icons stay
+/// legible against white/ivory cards, while dark themes keep the original warm colours.
+pub fn draw_glyph_themed(
+    p: &mut Painter,
+    theme: &Theme,
+    glyph: Glyph,
+    center: (f32, f32),
+    size: f32,
+) {
+    let color = if theme.is_light() {
+        glyph.color().blend(crate::color::Color::BLACK, 0.30)
+    } else {
+        glyph.color()
+    };
+    draw_glyph_colored(p, glyph, color, center, size);
+}
+
+fn draw_glyph_colored(
+    p: &mut Painter,
+    glyph: Glyph,
+    color: crate::color::Color,
+    center: (f32, f32),
+    size: f32,
+) {
     if glyph.is_moon() {
         let path = icons::moon_path(center.0, center.1, size);
         p.fill_path(&path, color);
@@ -736,6 +948,149 @@ pub fn scrollbar(
     );
 }
 
+/// Preferred tooltip width for hint explanations.
+pub const HINT_TOOLTIP_WIDTH: f32 = 300.0;
+
+struct HintTip {
+    anchor: Rect,
+    text: String,
+}
+
+/// Deferred tooltip layer for hint icons: each icon queues its explanation while the page
+/// paints, and the tooltips are drawn last so later widgets cannot cover them.
+#[derive(Default)]
+pub struct Hints {
+    tips: Vec<HintTip>,
+}
+
+impl Hints {
+    /// Starts a paint pass (forgets the previous frame's tooltips).
+    pub fn begin(&mut self) {
+        self.tips.clear();
+    }
+
+    /// Draws a small circled `?` at the reading start of `row` and queues `text` while the icon
+    /// is hovered or focused (a click pins it until focus moves elsewhere).
+    #[allow(clippy::too_many_arguments)]
+    pub fn icon(
+        &mut self,
+        p: &mut Painter,
+        theme: &Theme,
+        interaction: &mut Interaction,
+        id: Id,
+        row: Rect,
+        text: &str,
+        rtl: bool,
+    ) {
+        self.marked(p, theme, interaction, id, row, text, "?", rtl);
+    }
+
+    /// Same affordance as [`Hints::icon`] with a `!` marker, for notices (licenses, warnings).
+    #[allow(clippy::too_many_arguments)]
+    pub fn alert(
+        &mut self,
+        p: &mut Painter,
+        theme: &Theme,
+        interaction: &mut Interaction,
+        id: Id,
+        row: Rect,
+        text: &str,
+        rtl: bool,
+    ) {
+        self.marked(p, theme, interaction, id, row, text, "!", rtl);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn marked(
+        &mut self,
+        p: &mut Painter,
+        theme: &Theme,
+        interaction: &mut Interaction,
+        id: Id,
+        row: Rect,
+        text: &str,
+        marker: &str,
+        rtl: bool,
+    ) {
+        let size = 14.0_f32.min(row.height.max(10.0));
+        let icon = Rect::new(
+            if rtl { row.right() - size } else { row.x },
+            row.y + (row.height - size) / 2.0,
+            size,
+            size,
+        );
+        interaction.register(id, icon);
+        let active = interaction.hovered(id) || interaction.focused(id);
+        let color = if active {
+            theme.gold
+        } else {
+            theme.palette.text_muted
+        };
+        let center = icon.center();
+        p.stroke_ellipse(center, size / 2.0, size / 2.0, color, 1.0);
+        p.text(
+            marker,
+            icon,
+            &TextStyle::new(9.5, color)
+                .weight(600)
+                .align(HAlign::Center)
+                .valign(VAlign::Center)
+                .wrap(false),
+        );
+        if active {
+            self.tips.push(HintTip {
+                anchor: icon,
+                text: text.to_string(),
+            });
+        }
+    }
+
+    /// Draws the queued tooltips; `bounds` is the window (or page) area they must stay inside.
+    pub fn paint(&self, p: &mut Painter, theme: &Theme, bounds: Rect, rtl: bool) {
+        let style = TextStyle::new(11.5, theme.palette.text_secondary)
+            .rtl(rtl)
+            .wrap(true);
+        for tip in &self.tips {
+            let width = HINT_TOOLTIP_WIDTH.min((bounds.width - 12.0).max(60.0));
+            let text_width = (width - 16.0).max(1.0);
+            let text_height = p.measure(&tip.text, &style, text_width).height;
+            let size = Size::new(width, text_height + 16.0);
+            let rect = hint_tooltip_rect(tip.anchor, bounds, size, rtl);
+            p.fill_round_rect(rect, theme.radius_small, theme.palette.card);
+            p.stroke_round_rect(rect, theme.radius_small, theme.palette.border, 1.0);
+            p.text(
+                &tip.text,
+                Rect::new(
+                    rect.x + 8.0,
+                    rect.y + 8.0,
+                    (rect.width - 16.0).max(1.0),
+                    (rect.height - 16.0).max(1.0),
+                ),
+                &style,
+            );
+        }
+    }
+}
+
+/// Places a tooltip under its icon, flips it above when there is no room below, and keeps it
+/// horizontally inside `bounds`.
+pub fn hint_tooltip_rect(anchor: Rect, bounds: Rect, size: Size, rtl: bool) -> Rect {
+    let x = if rtl {
+        anchor.right() - size.width
+    } else {
+        anchor.x
+    };
+    let max_x = (bounds.right() - size.width - 6.0).max(bounds.x + 6.0);
+    let x = x.clamp(bounds.x + 6.0, max_x);
+    let mut y = anchor.bottom() + 4.0;
+    if y + size.height > bounds.bottom() - 6.0 {
+        y = anchor.y - size.height - 4.0;
+    }
+    let max_y = (bounds.bottom() - size.height - 6.0).max(bounds.y + 6.0);
+    let y = y.clamp(bounds.y + 6.0, max_y);
+    Rect::new(x, y, size.width, size.height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +1154,30 @@ mod tests {
         assert_eq!(interaction.hit_at(15.0, 15.0), Some(Id::new("over")));
         assert_eq!(interaction.hit_at(50.0, 50.0), Some(Id::new("under")));
         assert_eq!(interaction.hit_at(200.0, 50.0), None);
+    }
+
+    #[test]
+    fn hint_tooltip_flips_above_and_stays_inside_bounds() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let size = Size::new(300.0, 60.0);
+        // Near the bottom edge the tooltip flips above its icon.
+        let low = hint_tooltip_rect(Rect::new(10.0, 180.0, 18.0, 18.0), bounds, size, false);
+        assert!(low.bottom() <= bounds.bottom());
+        assert!(low.y + low.height <= 180.0);
+        // Near the right edge it slides left to stay visible.
+        let edge = hint_tooltip_rect(Rect::new(390.0, 10.0, 18.0, 18.0), bounds, size, false);
+        assert!(edge.right() <= bounds.right());
+        assert_eq!(edge.y, 32.0);
+        // RTL anchors the tooltip to the icon's right edge.
+        let rtl = hint_tooltip_rect(Rect::new(370.0, 10.0, 18.0, 18.0), bounds, size, true);
+        assert_eq!(rtl.right(), 388.0);
+        // A tooltip taller than the bounds is clamped to the top edge, never negative.
+        let tall = hint_tooltip_rect(
+            Rect::new(10.0, 100.0, 18.0, 18.0),
+            bounds,
+            Size::new(300.0, 260.0),
+            false,
+        );
+        assert_eq!(tall.y, 6.0);
     }
 }

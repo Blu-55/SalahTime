@@ -9,16 +9,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, UpdateWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetClientRect, GetMessageW, GetWindowLongPtrW, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    KillTimer, LoadCursorW, LoadIconW, MINMAXINFO, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    GetClientRect, GetMessageW, GetWindowLongPtrW, IDC_ARROW, IDC_HAND, IDC_IBEAM, KillTimer,
+    LoadCursorW, LoadIconW, MINMAXINFO, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
     SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WM_APP, WM_CHAR, WM_CLOSE, WM_CREATE,
@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
     WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
     WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::PCWSTR;
 
@@ -283,6 +283,9 @@ fn class_name_wide() -> &'static [u16] {
     })
 }
 
+// `1usize as *const u16` is MAKEINTRESOURCE(1), not a real pointer; clippy's suggested
+// `ptr::dangling::<u16>()` would be address 2 and load the wrong resource.
+#[allow(clippy::manual_dangling_ptr)]
 fn register_class() -> windows::core::Result<()> {
     static REGISTERED: OnceLock<bool> = OnceLock::new();
     let ok = *REGISTERED.get_or_init(|| {
@@ -379,11 +382,17 @@ impl Window {
             // No window exists yet: use the system DPI for the initial metric.
             unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 }
         };
-        let width = (spec.width * dpi / 96.0).round() as i32;
-        let height = (spec.height * dpi / 96.0).round() as i32;
+        let (mut width, mut height) = (
+            (spec.width * dpi / 96.0).round() as i32,
+            (spec.height * dpi / 96.0).round() as i32,
+        );
         let (x, y) = match spec.position {
             Some(position) => position,
-            None => centred_position(width, height),
+            None => {
+                // Fixed-size windows never hang off a small screen: shrink first if needed.
+                (width, height) = fit_to_work_area(width, height);
+                centred_position(width, height)
+            }
         };
 
         let mut state = Box::new(WindowState {
@@ -413,7 +422,8 @@ impl Window {
             style = WS_POPUP;
         }
         if spec.resizable {
-            style |= WS_THICKFRAME | WS_CAPTION | WS_SYSMENU;
+            // The system boxes make the resize frame discoverable (and allow maximize).
+            style |= WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
         } else if !spec.tool_window {
             style |= WS_CAPTION | WS_SYSMENU;
         }
@@ -465,7 +475,8 @@ impl Window {
         }
 
         if spec.dark_title_bar {
-            apply_dark_title_bar(hwnd);
+            let dark = !state.shared.borrow().snapshot.theme().is_light();
+            apply_dark_title_bar(hwnd, dark);
         }
         if spec.visible {
             unsafe {
@@ -490,6 +501,16 @@ impl Window {
 
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    /// Queues a custom message for this window (used to switch the main window's page from the
+    /// controller without reaching into its screen).
+    pub fn post(&self, message: u32, wparam: usize) {
+        // SAFETY: the handle belongs to this process and stays valid while `self` is alive;
+        // the message carries no pointer, so the receiver owns all interpretation.
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), message, WPARAM(wparam), LPARAM(0));
+        }
     }
 
     pub fn kind(&self) -> WindowKind {
@@ -518,6 +539,13 @@ impl Window {
     pub fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// Keeps the native title bar in step with the active light/dark palette.
+    pub fn set_dark_title_bar(&self, dark: bool) {
+        if self.state.spec.dark_title_bar {
+            apply_dark_title_bar(self.hwnd, dark);
         }
     }
 
@@ -607,6 +635,28 @@ impl Drop for Window {
     }
 }
 
+/// Shrinks a window to the desktop work area (with a small margin), so fixed-size windows always
+/// fit a small or heavily scaled screen.
+fn fit_to_work_area(width: i32, height: i32) -> (i32, i32) {
+    const MARGIN: i32 = 24;
+    unsafe {
+        let mut work = RECT::default();
+        if windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA,
+            0,
+            Some((&mut work) as *mut RECT as *mut core::ffi::c_void),
+            Default::default(),
+        )
+        .is_ok()
+        {
+            let max_width = (work.right - work.left - MARGIN * 2).max(320);
+            let max_height = (work.bottom - work.top - MARGIN * 2).max(240);
+            return (width.min(max_width), height.min(max_height));
+        }
+    }
+    (width, height)
+}
+
 fn centred_position(width: i32, height: i32) -> (i32, i32) {
     unsafe {
         let mut work = RECT::default();
@@ -626,8 +676,8 @@ fn centred_position(width: i32, height: i32) -> (i32, i32) {
     (100, 100)
 }
 
-fn apply_dark_title_bar(hwnd: HWND) {
-    let enabled: i32 = 1;
+fn apply_dark_title_bar(hwnd: HWND, dark: bool) {
+    let enabled: i32 = if dark { 1 } else { 0 };
     unsafe {
         let data = (&enabled as *const i32).cast();
         if DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, data, 4).is_err() {
@@ -678,7 +728,8 @@ unsafe extern "system" fn wnd_proc(
         match msg {
             WM_CREATE => {
                 if state.spec.dark_title_bar {
-                    apply_dark_title_bar(hwnd);
+                    let dark = !state.shared.borrow().snapshot.theme().is_light();
+                    apply_dark_title_bar(hwnd, dark);
                 }
                 LRESULT(0)
             }
@@ -801,8 +852,15 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_MOUSEWHEEL => {
                 let delta = hiword_isize(wparam.0 as isize) as f32 / WHEEL_DELTA as f32;
-                let x = state.dip(loword(lparam));
-                let y = state.dip(hiword(lparam));
+                // WM_MOUSEWHEEL reports the pointer in screen coordinates; convert it to client
+                // coordinates like the other mouse messages before handing it to the screen.
+                let mut point = POINT {
+                    x: loword(lparam),
+                    y: hiword(lparam),
+                };
+                let _ = ScreenToClient(hwnd, &mut point);
+                let x = state.dip(point.x);
+                let y = state.dip(point.y);
                 let actions = state
                     .screen
                     .event(&UiEvent::Wheel { x, y, delta }, &state.shared.borrow());

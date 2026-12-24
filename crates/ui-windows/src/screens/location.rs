@@ -6,10 +6,24 @@ use settings::AppSettings;
 
 use crate::geometry::{Column, HAlign, Insets, Rect, VAlign};
 use crate::painter::{Painter, TextStyle};
-use crate::shared::{SharedUi, UiAction, WindowKind};
+use crate::shared::{SharedUi, Snapshot, UiAction, WindowKind};
 use crate::theme::Theme;
 use crate::ui::{self, ButtonKind, Id, Interaction};
 use crate::window::{CloseBehavior, Screen, UiEvent};
+
+/// Row metrics of the panel. `required_height` and `paint` both use these, so the height the
+/// caller reserves is exactly the height the panel draws.
+const HINT_ROW: f32 = 18.0;
+const FIELDS_ROW: f32 = 56.0;
+const FIND_ROW: f32 = 32.0;
+const STATUS_ROW: f32 = 34.0;
+const RESULT_ROW: f32 = 26.0;
+const MAX_RESULTS: usize = 5;
+const SELECTED_ROW: f32 = 20.0;
+const ADVANCED_ROW: f32 = 26.0;
+const ADVANCED_FIELD_LABEL: f32 = 18.0;
+const ADVANCED_FIELD_BOX: f32 = 32.0;
+const ERROR_ROW: f32 = 32.0;
 
 #[derive(Clone, Default)]
 struct Field {
@@ -75,6 +89,7 @@ impl LocationDraft {
 
     /// Applies typed characters to the focused field.
     pub fn edit(&mut self, interaction: &Interaction, chars: &[char], keys: &[u32]) {
+        let typing = !chars.is_empty() || !keys.is_empty();
         self.country.edit(
             interaction.focus == Some(Id::new("loc_country")),
             chars,
@@ -88,6 +103,54 @@ impl LocationDraft {
             .edit(interaction.focus == Some(Id::new("loc_lon")), chars, keys);
         self.timezone
             .edit(interaction.focus == Some(Id::new("loc_tz")), chars, keys);
+        // A picked search result wins over the manual fields (see `resolved`), so editing the
+        // text has to drop it: otherwise the location the user just corrected keeps being
+        // ignored in favour of the old selection.
+        if typing && self.selected.is_some() {
+            self.selected = None;
+            self.error = None;
+        }
+    }
+
+    /// Height the panel needs for the state it will be in *after* this frame's clicks, so the
+    /// caller can size its card instead of guessing: with search results, a picked result or the
+    /// advanced coordinate fields open the panel is much taller than the empty form.
+    ///
+    /// The clicks are taken into account here because the panel applies them while painting,
+    /// after the card has already been laid out; without this the card would be one frame behind
+    /// and the panel would spill over the section below it until the next repaint.
+    pub fn required_height(&self, snapshot: &Snapshot, interaction: &Interaction) -> f32 {
+        let advanced = self.advanced != interaction.was_clicked(Id::new("advanced"));
+        let picked = (0..result_rows(snapshot))
+            .any(|index| interaction.was_clicked(Id::index("location-result", index)));
+        let selected = self.selected.is_some() || picked;
+
+        let mut height = HINT_ROW + 4.0 + FIELDS_ROW + 6.0 + FIND_ROW;
+        if snapshot.location_searching {
+            height += 4.0 + SELECTED_ROW;
+        } else if snapshot.location_error.is_some() {
+            height += 4.0 + STATUS_ROW;
+        } else if !snapshot.location_results.is_empty() {
+            height += 4.0 + result_rows(snapshot) as f32 * RESULT_ROW;
+        }
+        if selected {
+            height += 6.0 + SELECTED_ROW;
+        }
+        height += 8.0 + ADVANCED_ROW;
+        if advanced {
+            height += 3.0 * (ADVANCED_FIELD_LABEL + ADVANCED_FIELD_BOX);
+        }
+        if self.error.is_some() {
+            height += 6.0 + ERROR_ROW;
+        }
+        height
+    }
+
+    /// True when a search result is chosen or manual coordinates have been entered. Used to tell
+    /// "no location yet" (`LocationRequired`) apart from a malformed coordinate/timezone entry.
+    pub fn has_location(&self) -> bool {
+        self.selected.is_some()
+            || (!self.latitude.text.trim().is_empty() && !self.longitude.text.trim().is_empty())
     }
 
     /// A chosen search result takes precedence over the manual fields.
@@ -128,10 +191,10 @@ impl LocationDraft {
             .rtl(rtl)
             .wrap(false);
 
-        let hint = column.row(18.0);
+        let hint = column.row(HINT_ROW);
         p.text(&shared.text("CitySearchHint"), hint, &label_style);
 
-        let row = column.row_gap(4.0, 56.0);
+        let row = column.row_gap(4.0, FIELDS_ROW);
         let half = ((row.width - 12.0) / 2.0).max(60.0);
         for (index, (id, key)) in [
             (Id::new("loc_country"), "CountryLabel"),
@@ -166,7 +229,7 @@ impl LocationDraft {
             );
         }
 
-        let find_row = column.row_gap(6.0, 32.0);
+        let find_row = column.row_gap(6.0, FIND_ROW);
         let find_width = 130.0;
         let find_rect = Rect::new(
             if rtl {
@@ -196,75 +259,79 @@ impl LocationDraft {
         }
 
         if snapshot.location_searching {
-            let row = column.row_gap(4.0, 20.0);
+            let row = column.row_gap(4.0, SELECTED_ROW);
             let style = TextStyle::new(12.5, theme.palette.text_muted).rtl(rtl);
             p.text(&shared.text("SearchingCity"), row, &style);
         } else if let Some(error) = &snapshot.location_error {
-            let row = column.row_gap(4.0, 34.0);
+            let row = column.row_gap(4.0, STATUS_ROW);
             let style = TextStyle::new(12.5, theme.danger).rtl(rtl);
             p.text(&shared.text(error), row, &style);
         } else if !snapshot.location_results.is_empty() {
-            let list_height = (snapshot.location_results.len().min(5) as f32) * 26.0;
-            let list = column.row_gap(4.0, list_height);
-            p.fill_round_rect(list, theme.radius_small, theme.palette.field);
-            p.stroke_round_rect(list, theme.radius_small, theme.palette.border, 1.0);
-            for (index, result) in snapshot.location_results.iter().take(5).enumerate() {
-                let item = Rect::new(
-                    list.x + 1.0,
-                    list.y + 1.0 + index as f32 * 26.0,
-                    list.width - 2.0,
-                    25.0,
-                );
-                let id = Id::index("location-result", index);
-                interaction.register(id, item);
-                let selected = self.selected.as_ref().is_some_and(|s| {
-                    s.latitude == result.latitude && s.longitude == result.longitude
-                });
-                if selected || interaction.hovered(id) {
-                    p.fill_round_rect(
-                        item,
-                        theme.radius_small,
-                        if selected {
-                            theme.accent.deep
-                        } else {
-                            theme.palette.secondary_hover
-                        },
+            // Only rows that fit in the panel are drawn *and registered*: a row drawn past the
+            // bottom of the panel is invisible but still clickable, and it used to swallow clicks
+            // meant for the cards below.
+            let available = (area.bottom() - column.cursor() - 4.0).max(0.0);
+            let rows = result_rows(snapshot).min((available / RESULT_ROW).floor() as usize);
+            if rows > 0 {
+                let list = column.row_gap(4.0, rows as f32 * RESULT_ROW);
+                p.fill_round_rect(list, theme.radius_small, theme.palette.field);
+                p.stroke_round_rect(list, theme.radius_small, theme.palette.border, 1.0);
+                for (index, result) in snapshot.location_results.iter().take(rows).enumerate() {
+                    let item = Rect::new(
+                        list.x + 1.0,
+                        list.y + 1.0 + index as f32 * RESULT_ROW,
+                        list.width - 2.0,
+                        RESULT_ROW - 1.0,
                     );
-                }
-                let text = format!(
-                    "{} — {}",
-                    [result.city.as_str(), result.country.as_str()]
-                        .into_iter()
-                        .filter(|part| !part.trim().is_empty())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    result.timezone
-                );
-                let style = TextStyle::new(12.5, theme.palette.text_primary)
-                    .rtl(rtl)
-                    .wrap(false);
-                p.text(
-                    &text,
-                    Rect::new(item.x + 8.0, item.y, item.width - 16.0, item.height),
-                    &style,
-                );
-                if interaction.was_clicked(id) {
-                    self.selected = Some(result.clone());
-                    self.city.text = result.city.clone();
-                    self.country.text = result.country.clone();
-                    self.latitude.text = format_coordinate(result.latitude);
-                    self.longitude.text = format_coordinate(result.longitude);
-                    self.timezone.text = result.timezone.clone();
-                    self.error = None;
+                    let id = Id::index("location-result", index);
+                    interaction.register(id, item);
+                    let selected = self.selected.as_ref().is_some_and(|s| {
+                        s.latitude == result.latitude && s.longitude == result.longitude
+                    });
+                    if selected || interaction.hovered(id) {
+                        p.fill_round_rect(
+                            item,
+                            theme.radius_small,
+                            if selected {
+                                theme.selected_fill
+                            } else {
+                                theme.palette.secondary_hover
+                            },
+                        );
+                    }
+                    let text = format!(
+                        "{} — {}",
+                        [result.city.as_str(), result.country.as_str()]
+                            .into_iter()
+                            .filter(|part| !part.trim().is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        result.timezone
+                    );
+                    let style = TextStyle::new(12.5, theme.palette.text_primary)
+                        .rtl(rtl)
+                        .wrap(false);
+                    p.text(
+                        &text,
+                        Rect::new(item.x + 8.0, item.y, item.width - 16.0, item.height),
+                        &style,
+                    );
+                    if interaction.was_clicked(id) {
+                        self.selected = Some(result.clone());
+                        self.city.text = result.city.clone();
+                        self.country.text = result.country.clone();
+                        self.latitude.text = format_coordinate(result.latitude);
+                        self.longitude.text = format_coordinate(result.longitude);
+                        self.timezone.text = result.timezone.clone();
+                        self.error = None;
+                    }
                 }
             }
         }
 
         if let Some(selected) = &self.selected {
-            let row = column.row_gap(6.0, 20.0);
-            let style = TextStyle::new(12.5, theme.accent.normal)
-                .rtl(rtl)
-                .wrap(false);
+            let row = column.row_gap(6.0, SELECTED_ROW);
+            let style = TextStyle::new(12.5, theme.gold).rtl(rtl).wrap(false);
             let text = shared.format(
                 "SelectedLocation",
                 &[&format!(
@@ -274,13 +341,13 @@ impl LocationDraft {
                         .filter(|part| !part.trim().is_empty())
                         .collect::<Vec<_>>()
                         .join(", "),
-                    selected.timezone
+                    ui::isolate_ltr(&selected.timezone)
                 )],
             );
             p.text(&text, row, &style);
         }
 
-        let advanced_row = column.row_gap(8.0, 26.0);
+        let advanced_row = column.row_gap(8.0, ADVANCED_ROW);
         ui::checkbox(
             p,
             theme,
@@ -304,9 +371,9 @@ impl LocationDraft {
             .into_iter()
             .enumerate()
             {
-                let label = column.row(18.0);
+                let label = column.row(ADVANCED_FIELD_LABEL);
                 p.text(&shared.text(key), label, &label_style);
-                let field_rect = column.row(32.0);
+                let field_rect = column.row(ADVANCED_FIELD_BOX);
                 let field = match index {
                     0 => &mut self.latitude,
                     1 => &mut self.longitude,
@@ -327,12 +394,17 @@ impl LocationDraft {
         }
 
         if let Some(error) = &self.error {
-            let row = column.row_gap(6.0, 32.0);
+            let row = column.row_gap(6.0, ERROR_ROW);
             let style = TextStyle::new(12.5, theme.danger).rtl(rtl);
             p.text(&shared.text(error), row, &style);
         }
         actions
     }
+}
+
+/// Search results the panel shows: at most [`MAX_RESULTS`].
+fn result_rows(snapshot: &Snapshot) -> usize {
+    snapshot.location_results.len().min(MAX_RESULTS)
 }
 
 fn format_coordinate(value: f64) -> String {
@@ -361,6 +433,7 @@ impl Screen for LocationScreen {
         let rtl = shared.rtl();
         let full = Rect::from_size(p.size());
         p.clear(theme.palette.window);
+        ui::app_background(p, &theme, full);
         self.interaction.begin_frame();
         let chars = std::mem::take(&mut self.interaction.chars);
         let keys = std::mem::take(&mut self.interaction.keys);

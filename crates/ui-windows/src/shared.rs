@@ -5,7 +5,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use localization::Localizer;
 use prayer_engine::{
     DailySchedule, Lang, LocationSelection, PrayerName, ScheduleOrigin, ScheduleResult,
-    format_countdown_compact, format_time,
+    format_countdown_compact, format_time, localize_digits,
 };
 use settings::AppSettings;
 
@@ -23,6 +23,7 @@ pub enum WindowKind {
     Widget,
     Popup,
     Toast,
+    Tools,
     Shell,
 }
 
@@ -37,7 +38,35 @@ impl WindowKind {
             WindowKind::Widget => "Widget",
             WindowKind::Popup => "Popup",
             WindowKind::Toast => "Toast",
+            WindowKind::Tools => "Tools",
             WindowKind::Shell => "Shell",
+        }
+    }
+}
+
+/// View opened inside the Tools window (calendar, health checks, verification and privacy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolsView {
+    Calendar,
+    Doctor,
+    Playground,
+    Privacy,
+}
+
+impl ToolsView {
+    pub const ALL: [ToolsView; 4] = [
+        ToolsView::Calendar,
+        ToolsView::Doctor,
+        ToolsView::Playground,
+        ToolsView::Privacy,
+    ];
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            ToolsView::Calendar => "ToolsTabCalendar",
+            ToolsView::Doctor => "ToolsTabDoctor",
+            ToolsView::Playground => "ToolsTabPlayground",
+            ToolsView::Privacy => "ToolsTabPrivacy",
         }
     }
 }
@@ -76,6 +105,15 @@ pub struct Snapshot {
     pub location_searching: bool,
     /// Localized error key of the last city search.
     pub location_error: Option<String>,
+    /// Receipt ("Why this time?") for the schedule currently shown.
+    pub receipt: Option<app_core::trust::ScheduleReceipt>,
+    /// Notification/audio/scheduler watchdog result, sampled by the controller.
+    pub watchdog: Option<app_core::watchdog::WatchdogReport>,
+    /// Incremented whenever a custom sound file is imported, so an open Onboarding screen can
+    /// adopt the picked file into its draft.
+    pub sound_imports: u32,
+    /// File names of the imported custom sounds in the app audio folder, newest first.
+    pub custom_sounds: Vec<String>,
 }
 
 impl Default for Snapshot {
@@ -101,6 +139,10 @@ impl Default for Snapshot {
             location_results: Vec::new(),
             location_searching: false,
             location_error: None,
+            receipt: None,
+            watchdog: None,
+            sound_imports: 0,
+            custom_sounds: Vec::new(),
         }
     }
 }
@@ -120,6 +162,7 @@ impl Snapshot {
             &self.settings.AccentColor,
             self.settings.RoundedCorners,
         )
+        .with_cards(self.settings.ShowCards)
     }
 
     pub fn win11(&self) -> crate::theme::Win11Palette {
@@ -130,14 +173,15 @@ impl Snapshot {
         app_core::planner::find_next_prayer(self.today.as_ref(), self.tomorrow.as_ref(), self.now)
     }
 
-    /// Formatted wall-clock time according to the user's preference.
+    /// Formatted wall-clock time according to the user's preference and numeral style.
     pub fn prayer_time(&self, time: NaiveDateTime) -> String {
-        format_time(
+        let formatted = format_time(
             time.time(),
             self.settings.TimeFormat,
             self.lang(),
             self.system_24h,
-        )
+        );
+        localize_digits(&formatted, self.settings.NumeralStyle)
     }
 
     /// Compact countdown (`1h 23m`) between `target` and now, localized units.
@@ -147,7 +191,10 @@ impl Snapshot {
             Lang::Ar => ("س", "د"),
             Lang::En => ("h", "m"),
         };
-        format_countdown_compact(seconds, hour, minute)
+        localize_digits(
+            &format_countdown_compact(seconds, hour, minute),
+            self.settings.NumeralStyle,
+        )
     }
 
     /// A schedule outcome applied to the snapshot (keeps the previous schedule on failure).
@@ -182,14 +229,23 @@ pub enum UiAction {
     OpenSettings,
     OpenAbout,
     OpenLocation,
+    OpenTools(ToolsView),
     Close(WindowKind),
     HideWidget,
     Exit,
-    TestSound,
+    /// Play the alert sound at this volume (0.0..=1.0), so the Settings test uses the slider
+    /// value currently on screen instead of the last saved one.
+    TestSound {
+        volume: f64,
+    },
     TestNotification,
     StopSound,
     BrowseSound,
     RestoreBuiltIn,
+    /// Opens Explorer at the imported-sound folder, selecting this file when given.
+    OpenSoundFolder(Option<String>),
+    /// Moves an imported sound (plain file name) to the Recycle Bin.
+    DeleteSound(String),
     SaveSettings(Box<AppSettings>),
     CancelSettings,
     SetLanguage(Lang),
@@ -200,12 +256,17 @@ pub enum UiAction {
     TrayMenu,
     OpenLink(String),
     OpenCredits,
-    SearchCity { country: String, city: String },
+    SearchCity {
+        country: String,
+        city: String,
+    },
     FinishOnboarding(Box<AppSettings>),
     CancelOnboarding,
     Tick,
     Recalculate,
     TaskbarChanged,
+    /// Runs one watchdog repair action (open settings, re-register startup, restart scheduler...).
+    Repair(app_core::watchdog::RepairAction),
     Nothing,
 }
 
@@ -244,4 +305,26 @@ impl SharedUi {
     pub fn prayer_name(&self, prayer: PrayerName) -> String {
         self.loc.text(&prayer.localization_key())
     }
+}
+
+/// Lines shown in the "Why this time?" receipt dialog for the current schedule: one plain
+/// explanation per obligatory prayer, then the technical provenance rows. Coordinates stay
+/// hidden here; nothing is invented when no receipt exists.
+pub fn receipt_lines(shared: &SharedUi) -> Vec<String> {
+    let Some(receipt) = shared.snapshot.receipt.as_ref() else {
+        return vec![shared.text("ReceiptNoData")];
+    };
+    let mut lines = Vec::new();
+    if let Some(schedule) = shared.snapshot.today.as_ref() {
+        for prayer in PrayerName::OBLIGATORY {
+            if let Some(time) = schedule.get(prayer) {
+                lines.push(receipt.summary(prayer, time));
+            }
+        }
+        lines.push(String::new());
+    }
+    for (key, value) in receipt.technical_details(false) {
+        lines.push(format!("{key}: {value}"));
+    }
+    lines
 }

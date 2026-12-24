@@ -16,7 +16,7 @@
 //! * while the mouse is over the widget a Windows 11 style rounded highlight rectangle is
 //!   drawn (a slightly darker shade while the button is pressed).
 
-use prayer_engine::{NextPrayerDisplay, PrayerName};
+use prayer_engine::{NextPrayerDisplay, PrayerName, TaskbarClickAction, TaskbarTemplate};
 use settings::AppSettings;
 
 use crate::color::Color;
@@ -24,7 +24,6 @@ use crate::geometry::{HAlign, Rect};
 use crate::icons::Glyph;
 use crate::painter::{Painter, TextStyle};
 use crate::shared::{SharedUi, Snapshot, UiAction};
-use crate::theme::Win11Palette;
 use crate::ui::{self, Id, Interaction};
 use crate::window::{Screen, UiEvent};
 
@@ -48,12 +47,25 @@ pub fn widget_texts(shared: &SharedUi) -> (Option<Glyph>, String, Option<String>
             } else {
                 snapshot.prayer_time(time)
             };
-            (
-                Some(Glyph::for_prayer(prayer.as_str())),
-                shared.prayer_name(prayer),
-                Some(value),
-            )
+            let glyph = Glyph::for_prayer(prayer.as_str());
+            let name = shared.prayer_name(prayer);
+            // The template controls which parts are shown; the value itself always comes from
+            // the real schedule and display preference.
+            match snapshot.settings.TaskbarTemplate {
+                TaskbarTemplate::Full => (Some(glyph), name, Some(value)),
+                TaskbarTemplate::Compact => (Some(glyph), String::new(), Some(value)),
+                TaskbarTemplate::TextOnly => (None, name, Some(value)),
+            }
         }
+    }
+}
+
+/// UiAction produced by a primary click on the widget, from the user's click-action preference.
+pub fn widget_click_action(settings: &AppSettings) -> UiAction {
+    match settings.TaskbarClickAction {
+        TaskbarClickAction::Popup => UiAction::TogglePopup,
+        TaskbarClickAction::Schedule => UiAction::OpenSchedule,
+        TaskbarClickAction::Refresh => UiAction::Refresh,
     }
 }
 
@@ -94,7 +106,7 @@ impl Screen for WidgetScreen {
 
         let mut actions = Vec::new();
         if self.interaction.was_clicked(Id::new("widget")) {
-            actions.push(UiAction::TogglePopup);
+            actions.push(widget_click_action(&snapshot.settings));
         }
         if self.interaction.right_clicked == Some(Id::new("widget")) {
             actions.push(UiAction::WidgetMenu);
@@ -168,18 +180,28 @@ fn paint_win11_widget(
     // name underneath in a smaller, softer light gray. There is no divider between the two
     // lines. Every measurement uses the real text widths, so English and Arabic both stay
     // centred without overlapping for every prayer.
-    let value_style = TextStyle::new(14.5, palette.text)
-        .wrap(false)
-        .rtl(rtl);
+    let value_style = TextStyle::new(14.5, palette.text).wrap(false).rtl(rtl);
     let name_style = TextStyle::new(11.5, palette.text_secondary)
         .weight(500)
         .wrap(false)
         .rtl(rtl);
     let value_size = p.measure(&value, &value_style, 10_000.0);
-    let name_size = p.measure(&name, &name_style, 10_000.0);
+    // The Compact template shows the value alone (no name); it is centred vertically in the
+    // same way the two-line layout is.
+    let show_name = !name.is_empty();
+    let name_size = if show_name {
+        p.measure(&name, &name_style, 10_000.0)
+    } else {
+        crate::geometry::Size::default()
+    };
     let line_gap = 1.0;
     let text_width = value_size.width.max(name_size.width);
-    let text_height = value_size.height + line_gap + name_size.height;
+    let text_height = value_size.height
+        + if show_name {
+            line_gap + name_size.height
+        } else {
+            0.0
+        };
     let icon_space = if glyph.is_some() {
         icon_size + 10.0
     } else {
@@ -209,17 +231,19 @@ fn paint_win11_widget(
         rtl,
     );
     p.text(&value, value_rect, &value_style.align(HAlign::Start));
-    let name_rect = mirror_if(
-        Rect::new(
-            text_x,
-            text_top + value_size.height + line_gap,
-            text_width.max(4.0),
-            name_size.height + 2.0,
-        ),
-        full.width,
-        rtl,
-    );
-    p.text(&name, name_rect, &name_style.align(HAlign::Start));
+    if show_name {
+        let name_rect = mirror_if(
+            Rect::new(
+                text_x,
+                text_top + value_size.height + line_gap,
+                text_width.max(4.0),
+                name_size.height + 2.0,
+            ),
+            full.width,
+            rtl,
+        );
+        p.text(&name, name_rect, &name_style.align(HAlign::Start));
+    }
 }
 
 /// Popup below/above the widget with today's prayers.
@@ -249,7 +273,7 @@ impl Screen for PopupScreen {
         p.clear(Color::TRANSPARENT);
         self.interaction.begin_frame();
 
-        paint_win11_popup(p, shared, full, snapshot, rtl, &mut self.interaction);
+        paint_app_popup(p, shared, full, snapshot, rtl, &mut self.interaction);
         Vec::new()
     }
 
@@ -269,7 +293,9 @@ impl Screen for PopupScreen {
     }
 }
 
-fn paint_win11_popup(
+/// Popup drawn with the application's own theme, so it follows the background, accent and
+/// high-contrast choices made in Settings -> Appearance (not the Windows taskbar palette).
+fn paint_app_popup(
     p: &mut Painter,
     shared: &SharedUi,
     full: Rect,
@@ -277,13 +303,14 @@ fn paint_win11_popup(
     rtl: bool,
     interaction: &mut Interaction,
 ) {
-    let palette: Win11Palette = snapshot.win11();
+    let theme = snapshot.theme();
     // Solid flyout: the background covers the whole popup window with fully opaque colours, so
     // nothing behind it (taskbar, desktop) shows through.
     let surface = full;
-    p.fill_round_rect_gradient(surface, 12.0, palette.surface_top, palette.surface_bottom);
-    p.stroke_round_rect(surface, 12.0, palette.tile_stroke, 1.0);
+    p.fill_round_rect_gradient(surface, 12.0, theme.palette.card, theme.palette.window);
     let inner = surface.inset(crate::geometry::Insets::all(12.0));
+    ui::pattern_background(p, &theme, inner, 48.0, 0.05);
+    p.stroke_round_rect(surface, 12.0, theme.palette.border, 1.0);
 
     let next = snapshot.next_prayer();
     let header_height = 52.0;
@@ -294,8 +321,9 @@ fn paint_win11_popup(
         } else {
             inner.x
         };
-        ui::draw_glyph(
+        ui::draw_glyph_themed(
             p,
+            &theme,
             Glyph::for_prayer(prayer.as_str()),
             (glyph_x + glyph_size / 2.0, inner.y + header_height / 2.0),
             glyph_size,
@@ -311,7 +339,7 @@ fn paint_win11_popup(
     let titles_width =
         (inner.width - glyph_size - 12.0 - countdown_width - countdown_gap).max(40.0);
     let titles = Rect::new(titles_x, inner.y, titles_width, header_height);
-    let title_style = TextStyle::new(12.5, palette.text_secondary)
+    let title_style = TextStyle::new(12.5, theme.palette.text_secondary)
         .align(HAlign::Start)
         .wrap(false)
         .rtl(rtl);
@@ -320,7 +348,7 @@ fn paint_win11_popup(
         Rect::new(titles.x, titles.y + 4.0, titles.width, 18.0),
         &title_style,
     );
-    let name_style = TextStyle::new(23.0, palette.text)
+    let name_style = TextStyle::new(23.0, theme.palette.text_primary)
         .weight(600)
         .align(HAlign::Start)
         .wrap(false)
@@ -338,7 +366,7 @@ fn paint_win11_popup(
         } else {
             inner.right() - countdown_width
         };
-        let countdown_style = TextStyle::new(26.0, palette.accent_text)
+        let countdown_style = TextStyle::new(26.0, theme.gold)
             .weight(600)
             .align(HAlign::End)
             .wrap(false)
@@ -348,7 +376,7 @@ fn paint_win11_popup(
             Rect::new(countdown_x, inner.y + 2.0, countdown_width, 30.0),
             &countdown_style,
         );
-        let remaining = TextStyle::new(12.0, palette.text_secondary)
+        let remaining = TextStyle::new(12.0, theme.palette.text_muted)
             .align(HAlign::End)
             .wrap(false)
             .rtl(rtl);
@@ -360,7 +388,7 @@ fn paint_win11_popup(
     }
     p.fill_rect(
         Rect::new(inner.x, inner.y + header_height + 10.0, inner.width, 1.0),
-        palette.divider,
+        theme.palette.border,
     );
 
     let tiles_y = inner.y + header_height + 21.0;
@@ -385,28 +413,34 @@ fn paint_win11_popup(
         interaction.register(Id::index("win11-tile", prayer.index()), tile);
         let hovered = interaction.hovered(Id::index("win11-tile", prayer.index()));
         if is_next {
-            p.fill_round_rect(tile, 8.0, palette.accent_fill);
-            p.stroke_round_rect(tile, 8.0, palette.accent, 1.5);
+            p.fill_round_rect(tile, 8.0, theme.selected_fill);
+            p.stroke_round_rect(tile, 8.0, theme.gold, 1.5);
         } else {
             p.fill_round_rect(
                 tile,
                 8.0,
                 if hovered {
-                    palette.tile_hover
+                    theme.palette.card_hover
                 } else {
-                    palette.tile_fill
+                    theme.palette.secondary
                 },
             );
-            p.stroke_round_rect(tile, 8.0, palette.tile_stroke, 1.0);
+            p.stroke_round_rect(tile, 8.0, theme.palette.border, 1.0);
         }
         let icon_size = 28.0;
-        ui::draw_glyph(
+        ui::draw_glyph_themed(
             p,
+            &theme,
             Glyph::for_prayer(prayer.as_str()),
             (tile.x + tile.width / 2.0, tile.y + 10.0 + icon_size / 2.0),
             icon_size,
         );
-        let name_style = TextStyle::new(12.5, palette.text)
+        let name_color = if is_next {
+            theme.bright_gold
+        } else {
+            theme.palette.text_primary
+        };
+        let name_style = TextStyle::new(12.5, name_color)
             .weight(if is_next { 600 } else { 400 })
             .align(HAlign::Center)
             .wrap(false)
@@ -416,7 +450,7 @@ fn paint_win11_popup(
             Rect::new(tile.x, tile.y + 44.0, tile.width, 16.0),
             &name_style,
         );
-        let time_style = TextStyle::new(12.5, palette.text)
+        let time_style = TextStyle::new(12.5, name_color)
             .weight(if is_next { 600 } else { 400 })
             .align(HAlign::Center)
             .wrap(false)
@@ -447,11 +481,14 @@ pub fn widget_value(
     if settings.NextPrayerDisplay == NextPrayerDisplay::Countdown {
         snapshot.compact_countdown(time)
     } else {
-        prayer_engine::format_time(
-            time.time(),
-            settings.TimeFormat,
-            settings.language(),
-            snapshot.system_24h,
+        prayer_engine::localize_digits(
+            &prayer_engine::format_time(
+                time.time(),
+                settings.TimeFormat,
+                settings.language(),
+                snapshot.system_24h,
+            ),
+            settings.NumeralStyle,
         )
     }
 }
@@ -479,6 +516,70 @@ mod tests {
         let rect = Rect::new(10.0, 0.0, 100.0, 20.0);
         assert_eq!(mirror_if(rect, 300.0, false), rect);
         assert_eq!(mirror_if(rect, 300.0, true).x, 190.0);
+    }
+
+    #[test]
+    fn widget_texts_follow_the_selected_template() {
+        use chrono::{Duration, NaiveDate, Utc};
+        use prayer_engine::{DailySchedule, ScheduleOrigin};
+        use std::collections::BTreeMap;
+
+        let date = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let fajr = date.and_hms_opt(6, 0, 0).unwrap();
+        let mut times = BTreeMap::new();
+        times.insert(PrayerName::Fajr, fajr);
+        let schedule = DailySchedule::new(
+            date,
+            "UTC",
+            times,
+            ScheduleOrigin::OfflineCalculation,
+            false,
+            Utc::now(),
+        );
+        let mut snapshot = Snapshot {
+            now: fajr - Duration::minutes(83),
+            today: Some(schedule),
+            ..Snapshot::default()
+        };
+        snapshot.settings.NextPrayerDisplay = NextPrayerDisplay::Countdown;
+
+        snapshot.settings.TaskbarTemplate = TaskbarTemplate::Full;
+        let shared = SharedUi::new(snapshot.clone());
+        let (glyph, name, value) = widget_texts(&shared);
+        assert!(glyph.is_some());
+        assert_eq!(name, "Fajr");
+        assert_eq!(value.as_deref(), Some("1h 23m"));
+
+        snapshot.settings.TaskbarTemplate = TaskbarTemplate::Compact;
+        let shared = SharedUi::new(snapshot.clone());
+        let (glyph, name, value) = widget_texts(&shared);
+        assert!(glyph.is_some());
+        assert!(name.is_empty());
+        assert_eq!(value.as_deref(), Some("1h 23m"));
+
+        snapshot.settings.TaskbarTemplate = TaskbarTemplate::TextOnly;
+        let shared = SharedUi::new(snapshot.clone());
+        let (glyph, name, value) = widget_texts(&shared);
+        assert!(glyph.is_none());
+        assert_eq!(name, "Fajr");
+        assert_eq!(value.as_deref(), Some("1h 23m"));
+
+        // Eastern Arabic numerals apply to the widget value too.
+        snapshot.settings.TaskbarTemplate = TaskbarTemplate::Full;
+        snapshot.settings.NumeralStyle = prayer_engine::NumeralStyle::EasternArabic;
+        let shared = SharedUi::new(snapshot);
+        let (_, _, value) = widget_texts(&shared);
+        assert_eq!(value.as_deref(), Some("\u{0661}h \u{0662}\u{0663}m"));
+    }
+
+    #[test]
+    fn widget_click_action_maps_every_configured_action() {
+        let mut settings = AppSettings::default();
+        assert_eq!(widget_click_action(&settings), UiAction::TogglePopup);
+        settings.TaskbarClickAction = TaskbarClickAction::Schedule;
+        assert_eq!(widget_click_action(&settings), UiAction::OpenSchedule);
+        settings.TaskbarClickAction = TaskbarClickAction::Refresh;
+        assert_eq!(widget_click_action(&settings), UiAction::Refresh);
     }
 
     #[test]
