@@ -22,7 +22,7 @@ set "VERSION="
 for /f "tokens=2 delims==" %%V in ('findstr /b /c:"version = " "%ROOT%Cargo.toml"') do if not defined VERSION set "VERSION=%%V"
 if defined VERSION set "VERSION=%VERSION: =%"
 if defined VERSION set "VERSION=%VERSION:"=%"
-if "%VERSION%"=="" set "VERSION=2.1.2"
+if "%VERSION%"=="" set "VERSION=2.2.0"
 echo Version: %VERSION%
 echo.
 
@@ -48,7 +48,7 @@ if errorlevel 1 goto :portable_failed
 > "%PORTABLE%\README-PORTABLE.txt" echo SalahTime %VERSION% - portable
 >> "%PORTABLE%\README-PORTABLE.txt" echo.
 >> "%PORTABLE%\README-PORTABLE.txt" echo Run SalahTime.exe. No installation is needed. Keep the Audio folder next to the exe.
->> "%PORTABLE%\README-PORTABLE.txt" echo Settings are stored in %%LocalAppData%%\SalahTray on this PC.
+>> "%PORTABLE%\README-PORTABLE.txt" echo Settings are stored in %%LocalAppData%%\SalahTime on this PC.
 powershell -NoProfile -Command "Compress-Archive -Path '%PORTABLE%\*' -DestinationPath '%PORTABLE_ZIP%' -Force"
 if errorlevel 1 goto :portable_failed
 echo       OK: %PORTABLE_ZIP%
