@@ -10,11 +10,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use app_core::audio::AudioPolicy;
 use app_core::daily::DailyPrayerService;
 use app_core::planner::{EventKind, ScheduledEvent};
 use app_core::scheduler::{Clock, PrayerScheduler, SchedulerTimer, TimerCallback, TimerFactory};
+use app_core::watchdog::{self, FocusState, NotificationPermission, RepairAction, WatchdogInputs};
 use app_core::{CancelToken, PrayerTimeProvider};
 use audio_windows::RodioBackend;
 use chrono::{Local, NaiveDateTime, Utc};
@@ -24,7 +26,7 @@ use shell_windows::single_instance::SingleInstance;
 use shell_windows::wake::WakeTarget;
 use taskbar_host::TaskbarHost;
 use ui_windows::color::Color;
-use ui_windows::shared::{SharedUi, Snapshot, UiAction, WindowKind};
+use ui_windows::shared::{SharedUi, Snapshot, ToolsView, UiAction, WindowKind};
 use ui_windows::window::{self, ActionQueue, Screen, WM_APP_CONTROL, Window, WindowSpec};
 
 use crate::shell_screen::ShellScreen;
@@ -55,6 +57,18 @@ fn timer_factory() -> TimerFactory {
     })
 }
 
+/// How long platform probes for the watchdog are reused. The UI repaints once a second; COM
+/// and registry queries run far less often than that.
+const WATCHDOG_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Cached platform facts for the watchdog.
+struct WatchdogSample {
+    at: Instant,
+    permission: NotificationPermission,
+    focus: FocusState,
+    startup_registered: bool,
+}
+
 /// Main application object.
 pub struct Controller {
     settings_service: SettingsService,
@@ -79,9 +93,15 @@ pub struct Controller {
     popup_open: bool,
     quitting: bool,
     tick_counter: u64,
+    /// Last minute (UTC minute bucket) the UI snapshot was rebuilt for; see `tick`.
+    last_tick_minute: Option<i64>,
     widget_retry: u32,
     second_instance: SingleInstance,
     wake: WakeTarget,
+    /// Consecutive native notification failures since the last success.
+    notifier_error_streak: u32,
+    /// Last platform probe used by the watchdog.
+    watchdog_sample: Option<WatchdogSample>,
 }
 
 impl Controller {
@@ -91,6 +111,8 @@ impl Controller {
         let settings = settings_service.load_with_warn(language_arabic, &mut |message| {
             shell_windows::log::warn(message);
         });
+        // Apply the saved Strict Offline Mode before any background refresh can start.
+        app_core::privacy::set_strict_offline(settings.StrictOfflineMode);
         let (sender, receiver) = mpsc::channel();
 
         let daily = Arc::new(
@@ -137,9 +159,12 @@ impl Controller {
             popup_open: false,
             quitting: false,
             tick_counter: 0,
+            last_tick_minute: None,
             widget_retry: 0,
             second_instance,
             wake: WakeTarget::new(Default::default()),
+            notifier_error_streak: 0,
+            watchdog_sample: None,
         }
     }
 
@@ -267,6 +292,17 @@ impl Controller {
         let location_results = self.shared.borrow().snapshot.location_results.clone();
         let location_searching = self.shared.borrow().snapshot.location_searching;
         let location_error = self.shared.borrow().snapshot.location_error.clone();
+        let sound_imports = self.shared.borrow().snapshot.sound_imports;
+        let custom_sounds = self.audio_policy.custom_sound_files();
+        let now_utc = Utc::now();
+        let receipt = self.today.as_ref().map(|schedule| {
+            app_core::trust::ScheduleReceipt::from_display_schedule(
+                &self.settings,
+                schedule,
+                now_utc,
+            )
+        });
+        let watchdog = Some(watchdog::evaluate(&self.watchdog_inputs(), now_utc));
         let snapshot = Snapshot {
             settings: self.settings.clone(),
             today: self.today.clone(),
@@ -288,8 +324,101 @@ impl Controller {
             location_results,
             location_searching,
             location_error,
+            receipt,
+            watchdog,
+            sound_imports,
+            custom_sounds,
         };
         self.shared.borrow_mut().update(snapshot);
+    }
+
+    /// Samples the platform facts the notification watchdog needs. Windows queries are
+    /// reused for [`WATCHDOG_SAMPLE_INTERVAL`] so the one-second UI tick stays cheap.
+    fn watchdog_inputs(&mut self) -> WatchdogInputs {
+        let stale = self
+            .watchdog_sample
+            .as_ref()
+            .is_none_or(|sample| sample.at.elapsed() >= WATCHDOG_SAMPLE_INTERVAL);
+        if stale {
+            use shell_windows::notifications::{
+                ToastPermission, UserNotificationState, toast_permission, user_notification_state,
+            };
+            let permission = match toast_permission() {
+                ToastPermission::Enabled => NotificationPermission::Enabled,
+                ToastPermission::DisabledForApplication => {
+                    NotificationPermission::DisabledForApplication
+                }
+                ToastPermission::DisabledForUser => NotificationPermission::DisabledForUser,
+                ToastPermission::DisabledByGroupPolicy | ToastPermission::DisabledByManifest => {
+                    NotificationPermission::DisabledByGroupPolicy
+                }
+                ToastPermission::Unknown => NotificationPermission::Unknown,
+            };
+            let focus = match user_notification_state() {
+                UserNotificationState::AcceptsNotifications => FocusState::AcceptsNotifications,
+                UserNotificationState::QuietTime => FocusState::QuietTime,
+                UserNotificationState::PresentationMode => FocusState::PresentationMode,
+                UserNotificationState::Busy => FocusState::Busy,
+                UserNotificationState::FullScreen => FocusState::FullScreen,
+                UserNotificationState::NotPresent => FocusState::NotPresent,
+                UserNotificationState::App | UserNotificationState::Unknown => FocusState::Unknown,
+            };
+            self.watchdog_sample = Some(WatchdogSample {
+                at: Instant::now(),
+                permission,
+                focus,
+                startup_registered: shell_windows::startup::is_enabled(),
+            });
+        }
+        let sample = self
+            .watchdog_sample
+            .as_ref()
+            .expect("watchdog sample was just refreshed");
+        let sound_file_available =
+            if self.settings.SoundChoice == prayer_engine::SoundChoice::Custom {
+                self.audio_policy
+                    .resolve_custom_path(&self.settings)
+                    .is_some()
+            } else {
+                self.audio_policy.resolve_built_in_path().exists()
+            };
+        WatchdogInputs {
+            notifications: sample.permission,
+            focus: sample.focus,
+            identity_ready: shell_windows::notifications::identity_ready(),
+            startup_configured: self.settings.StartWithWindows,
+            startup_registered: sample.startup_registered,
+            sound_enabled: self.settings.SoundEnabled,
+            sound_configured: self.settings.SoundChoice == prayer_engine::SoundChoice::Custom,
+            sound_file_available,
+            heartbeat_age_seconds: self.scheduler_heartbeat_age(),
+            notifier_error_streak: self.notifier_error_streak,
+        }
+    }
+
+    /// Seconds since the scheduler last confirmed a usable pending event. A loaded schedule
+    /// with no armed event is reported as stale; with nothing loaded there is nothing to judge.
+    fn scheduler_heartbeat_age(&self) -> Option<i64> {
+        self.today.as_ref()?;
+        let pending = self
+            .scheduler
+            .as_ref()
+            .and_then(|scheduler| scheduler.next_event());
+        Some(if pending.is_some() {
+            0
+        } else {
+            watchdog::DEFAULT_HEARTBEAT_STALE_SECONDS + 1
+        })
+    }
+
+    fn record_notification_result(&mut self, outcome: Result<(), String>) {
+        match outcome {
+            Ok(()) => self.notifier_error_streak = 0,
+            Err(error) => {
+                self.notifier_error_streak = self.notifier_error_streak.saturating_add(1);
+                shell_windows::log::warn(&format!("Windows notification failed: {error}"));
+            }
+        }
     }
 
     fn invalidate_all(&self) {
@@ -317,15 +446,26 @@ impl Controller {
             UiAction::OpenSettings => self.open_settings(),
             UiAction::OpenAbout => self.open_about(),
             UiAction::OpenLocation => self.open_location(),
+            UiAction::OpenTools(view) => self.open_tools(view),
             UiAction::Close(kind) => self.close_window(kind),
             UiAction::HideWidget => self.hide_widget_from_menu(),
             UiAction::Exit => self.exit(),
-            UiAction::TestSound => self.test_sound(),
+            UiAction::TestSound { volume } => self.test_sound(volume),
             UiAction::TestNotification => self.test_notification(),
             UiAction::StopSound => app_core::audio::PlaybackBackend::stop(&self.audio),
             UiAction::BrowseSound => self.browse_sound(),
             UiAction::RestoreBuiltIn => self.restore_built_in(),
-            UiAction::SaveSettings(settings) => self.save_settings(*settings),
+            UiAction::OpenSoundFolder(file) => {
+                let folder = self.audio_policy.custom_audio_dir().to_path_buf();
+                let file = file
+                    .as_deref()
+                    .and_then(|name| self.audio_policy.imported_sound_path(name));
+                shell_windows::files::open_in_explorer(&folder, file.as_deref());
+            }
+            UiAction::DeleteSound(name) => self.delete_sound(&name),
+            UiAction::SaveSettings(settings) => {
+                self.save_settings(*settings);
+            }
             UiAction::CancelSettings => self.close_window(WindowKind::Settings),
             UiAction::SetLanguage(lang) => self.set_language(lang),
             UiAction::LocationChosen(selection) => self.apply_location(selection),
@@ -336,6 +476,7 @@ impl Controller {
             UiAction::Tick => self.tick(),
             UiAction::Recalculate => self.recalculate(),
             UiAction::TaskbarChanged => self.taskbar_changed(),
+            UiAction::Repair(action) => self.repair(action),
             UiAction::FinishOnboarding(settings) => self.finish_onboarding(*settings),
             UiAction::CancelOnboarding => self.exit(),
             UiAction::OpenLink(url) => shell_windows::links::open_url(&url),
@@ -410,6 +551,11 @@ impl Controller {
             } else {
                 0
             },
+            prayer_alerts: std::array::from_fn(|index| {
+                self.settings
+                    .AlertPrayers
+                    .get(prayer_engine::PrayerName::OBLIGATORY[index])
+            }),
         };
         if let Some(scheduler) = &self.scheduler {
             scheduler.set_schedules(self.today.clone(), self.tomorrow.clone(), plan);
@@ -418,8 +564,17 @@ impl Controller {
 
     fn tick(&mut self) {
         self.tick_counter += 1;
-        self.update_snapshot();
-        self.invalidate_except_shell();
+        // Every countdown in the UI is shown in hours/minutes and prayer times are whole
+        // minutes, so rebuilding the snapshot and repainting every window each second is
+        // wasted work: do it when the displayed minute changes. A prayer transition repaints
+        // from the scheduler event itself, and this bucket is timezone-independent because
+        // every modern UTC offset is a whole number of minutes.
+        let minute = Utc::now().timestamp() / 60;
+        if self.last_tick_minute != Some(minute) {
+            self.last_tick_minute = Some(minute);
+            self.update_snapshot();
+            self.invalidate_except_shell();
+        }
         // The widget is a child window of the taskbar: retry a failed attach (the taskbar or its
         // notification area may still be starting) and keep it glued to the notification area.
         if self.settings.ShowTaskbarStrip
@@ -493,6 +648,43 @@ impl Controller {
         self.invalidate_all();
     }
 
+    /// Runs one watchdog repair. Every action is a real, user-visible operation; none of them
+    /// changes the Windows clock, the time zone or other system settings on its own.
+    fn repair(&mut self, action: RepairAction) {
+        match action {
+            RepairAction::OpenNotificationSettings => {
+                shell_windows::links::open_url("ms-settings:notifications")
+            }
+            RepairAction::SendTestNotification => self.test_notification(),
+            RepairAction::ReRegisterStartup => {
+                if let Err(key) = shell_windows::startup::try_set_enabled(
+                    self.settings.StartWithWindows,
+                    &shell_windows::paths::executable_path(),
+                ) {
+                    shell_windows::log::warn(&format!("Startup entry failed: {key}"));
+                }
+                self.watchdog_sample = None;
+            }
+            RepairAction::ChooseSoundFile => self.open_settings(),
+            RepairAction::RestartScheduler => {
+                if let Some(scheduler) = &self.scheduler {
+                    scheduler.dispose();
+                }
+                self.start_scheduler();
+                self.arm_scheduler();
+            }
+            RepairAction::OpenDiagnostics => self.open_tools(ToolsView::Privacy),
+            RepairAction::ReRegisterNotificationIdentity => {
+                shell_windows::notifications::register_identity(
+                    &shell_windows::paths::executable_path(),
+                    &|message| shell_windows::log::warn(message),
+                );
+            }
+        }
+        self.update_snapshot();
+        self.invalidate_all();
+    }
+
     // ------------------------------------------------------------------
     // Prayer times
     // ------------------------------------------------------------------
@@ -533,36 +725,39 @@ impl Controller {
         let prayer_name = self.shared.borrow().prayer_name(event.prayer);
         let mut warning: Option<String> = None;
 
-        // The Adhan/chime (in-app audio) plays only at the prayer time itself; the pre- and
-        // after-prayer alerts go through the Windows notification system alone.
-        let (title, body, silent) = match event.kind {
-            EventKind::Prayer => {
-                if self.settings.SoundEnabled {
-                    let result =
-                        self.audio_policy
-                            .play_for_prayer(&self.audio, &self.settings, false);
-                    if let Some(key) = result.warning_key {
-                        warning = Some(self.shared.borrow().text(key));
-                    }
-                }
-                (
-                    prayer_name.clone(),
-                    self.shared
-                        .borrow()
-                        .format("NotificationBody", &[&prayer_name]),
-                    // The toast is silent while the application plays its own alert sound, so
-                    // the Windows notification sound and the Adhan/chime never play over each
-                    // other.
-                    self.settings.SoundEnabled && warning.is_none(),
-                )
+        // In-app sound: the prayer time follows its per-prayer switch, the pre/after reminders
+        // have their own switches (their timing is the reminder minutes from Settings). The
+        // Windows notification stays silent whenever the app played the sound itself.
+        let play_sound = self.settings.SoundEnabled
+            && match event.kind {
+                EventKind::Prayer => self.settings.SoundPrayers.get(event.prayer),
+                EventKind::Reminder => self.settings.PrePrayerSound,
+                EventKind::After => self.settings.AfterPrayerSound,
+            };
+        if play_sound {
+            let reminder = event.kind != EventKind::Prayer;
+            let result = self
+                .audio_policy
+                .play_for_prayer(&self.audio, &self.settings, reminder);
+            if let Some(key) = result.warning_key {
+                warning = Some(self.shared.borrow().text(key));
             }
+        }
+        let silent = play_sound && warning.is_none();
+
+        let (title, body) = match event.kind {
+            EventKind::Prayer => (
+                prayer_name.clone(),
+                self.shared
+                    .borrow()
+                    .format("NotificationBody", &[&prayer_name]),
+            ),
             EventKind::Reminder => (
                 self.shared.borrow().text("ReminderTitle"),
                 self.shared.borrow().format(
                     "ReminderBody",
                     &[&prayer_name, &self.settings.ReminderMinutes.to_string()],
                 ),
-                false,
             ),
             EventKind::After => (
                 self.shared.borrow().text("AfterTitle"),
@@ -573,13 +768,12 @@ impl Controller {
                         &self.settings.AfterNotificationMinutes.to_string(),
                     ],
                 ),
-                false,
             ),
         };
 
-        // Windows notification: the master switch plus the checkbox of this alert stage.
+        // Windows notification: the master switch plus this prayer/stage switch.
         let stage_enabled = match event.kind {
-            EventKind::Prayer => self.settings.PrayerTimeNotificationEnabled,
+            EventKind::Prayer => self.settings.AlertPrayers.get(event.prayer),
             EventKind::Reminder => self.settings.PreNotificationEnabled,
             EventKind::After => self.settings.AfterNotificationEnabled,
         };
@@ -588,9 +782,8 @@ impl Controller {
                 Some(warning) => format!("{body}\n{warning}"),
                 None => body,
             };
-            if let Err(error) = shell_windows::notifications::show(&title, &body, silent) {
-                shell_windows::log::warn(&format!("Windows notification failed: {error}"));
-            }
+            let outcome = shell_windows::notifications::show(&title, &body, silent);
+            self.record_notification_result(outcome);
         }
         self.update_snapshot();
         self.invalidate_all();
@@ -608,10 +801,18 @@ impl Controller {
         };
         if let Err(error) = shell_windows::notifications::show(&title, &body, false) {
             shell_windows::log::warn(&format!("Test notification failed: {error}"));
+            self.notifier_error_streak = self.notifier_error_streak.saturating_add(1);
+        } else {
+            self.notifier_error_streak = 0;
         }
+        self.update_snapshot();
+        self.invalidate_all();
     }
 
-    fn test_sound(&mut self) {
+    /// Plays the alert sound once at `volume` (0.0..=1.0). The Settings screen passes the volume
+    /// currently shown on its slider, so the test is audible at 100 % and silent at 0 %; the tray
+    /// menu passes the saved volume.
+    fn test_sound(&mut self, volume: f64) {
         let path = if self.settings.SoundChoice == prayer_engine::SoundChoice::Custom {
             self.audio_policy
                 .resolve_custom_path(&self.settings)
@@ -619,9 +820,7 @@ impl Controller {
         } else {
             Some(self.audio_policy.resolve_built_in_path().to_path_buf())
         };
-        let played = self
-            .audio_policy
-            .play(&self.audio, path.as_deref(), self.settings.Volume);
+        let played = self.audio_policy.play(&self.audio, path.as_deref(), volume);
         if !played {
             let text = self.shared.borrow().text("SoundPlaybackFailed");
             self.show_toast("SalahTime".into(), text, None);
@@ -629,18 +828,29 @@ impl Controller {
     }
 
     fn browse_sound(&mut self) {
-        let Some(settings_window) = self.windows.get(&WindowKind::Settings) else {
+        // Settings lives in the main window; during first-run setup the Onboarding window is
+        // the owner because the main window has not been opened yet.
+        let Some(owner_hwnd) = self
+            .windows
+            .get(&WindowKind::Schedule)
+            .or_else(|| self.windows.get(&WindowKind::Onboarding))
+            .map(|window| window.hwnd())
+        else {
             return;
         };
         let filter = self.shared.borrow().text("AudioFileFilter");
         let title = self.shared.borrow().text("Browse");
-        let chosen =
-            shell_windows::dialog::pick_audio_file(settings_window.hwnd(), &title, &filter);
+        let chosen = shell_windows::dialog::pick_audio_file(owner_hwnd, &title, &filter);
         if let Some(path) = chosen {
             match self.audio_policy.import_custom_sound(&path) {
                 Ok(file_name) => {
                     self.settings.CustomSoundFile = Some(file_name);
                     self.settings.SoundChoice = prayer_engine::SoundChoice::Custom;
+                    {
+                        let mut shared = self.shared.borrow_mut();
+                        shared.snapshot.sound_imports =
+                            shared.snapshot.sound_imports.wrapping_add(1);
+                    }
                     self.update_snapshot();
                     self.invalidate_all();
                 }
@@ -649,6 +859,35 @@ impl Controller {
                     self.show_toast("SalahTime".into(), text, None);
                 }
             }
+        }
+    }
+
+    /// Moves an imported sound to the Recycle Bin and clears it when it was the active one.
+    fn delete_sound(&mut self, name: &str) {
+        let Some(path) = self.audio_policy.imported_sound_path(name) else {
+            return;
+        };
+        if let Err(error) = shell_windows::files::delete_to_recycle_bin(&path) {
+            shell_windows::log::error(&format!("Imported sound could not be deleted: {error}"));
+            let text = self.shared.borrow().text("SoundDeleteFailed");
+            self.show_toast("SalahTime".into(), text, None);
+            return;
+        }
+        let was_active = self.settings.CustomSoundFile.as_deref() == Some(name);
+        if was_active {
+            self.settings.CustomSoundFile = None;
+            self.settings.SoundChoice = prayer_engine::SoundChoice::BuiltInChime;
+        }
+        {
+            let mut shared = self.shared.borrow_mut();
+            shared.snapshot.sound_imports = shared.snapshot.sound_imports.wrapping_add(1);
+        }
+        self.update_snapshot();
+        self.invalidate_all();
+        // Persist the fallback so a restart never points at the deleted file.
+        if was_active {
+            let settings = self.settings.clone();
+            self.save_settings(settings);
         }
     }
 
@@ -698,13 +937,20 @@ impl Controller {
             .ok();
     }
 
-    fn save_settings(&mut self, settings: AppSettings) {
+    /// Saves and applies `settings`, returning the startup-entry error key when registering the
+    /// Windows startup entry failed (the settings themselves are still saved).
+    fn save_settings(&mut self, settings: AppSettings) -> Option<&'static str> {
         match self.settings_service.save(&settings) {
             Ok(normalized) => {
                 let previous = self.settings.clone();
                 self.settings = normalized;
+                // Strict Offline Mode takes effect immediately; the next refresh/online request
+                // is refused before transport when it is on.
+                app_core::privacy::set_strict_offline(self.settings.StrictOfflineMode);
                 self.shared.borrow_mut().snapshot.pending_location = None;
-                self.startup_entry();
+                let startup_error = self.startup_entry();
+                // The startup entry and sound choice may have changed: re-probe the watchdog.
+                self.watchdog_sample = None;
                 if !SettingsService::schedule_identity_equals(&previous, &self.settings) {
                     self.refresh(false);
                 } else {
@@ -712,31 +958,46 @@ impl Controller {
                 }
                 self.update_snapshot();
                 self.retitle_windows();
+                let dark_title_bar = !self.shared.borrow().snapshot.theme().is_light();
+                for window in self.windows.values() {
+                    window.set_dark_title_bar(dark_title_bar);
+                }
                 self.invalidate_all();
                 self.update_widget_visibility();
                 self.update_tray_tooltip();
+                startup_error
             }
             Err(error) => {
-                shell_windows::log::error(&format!("Settings could not be saved: {error}"))
+                shell_windows::log::error(&format!("Settings could not be saved: {error}"));
+                None
             }
         }
     }
 
-    fn startup_entry(&self) {
-        if let Err(key) = shell_windows::startup::try_set_enabled(
+    fn startup_entry(&self) -> Option<&'static str> {
+        match shell_windows::startup::try_set_enabled(
             self.settings.StartWithWindows,
             &shell_windows::paths::executable_path(),
         ) {
-            shell_windows::log::warn(&format!("Startup entry failed: {key}"));
+            Ok(()) => None,
+            Err(key) => {
+                shell_windows::log::warn(&format!("Startup entry failed: {key}"));
+                Some(key)
+            }
         }
     }
 
     fn finish_onboarding(&mut self, settings: AppSettings) {
         let mut settings = settings;
         settings.IsConfigured = true;
-        self.save_settings(settings);
+        let startup_error = self.save_settings(settings);
         self.close_window(WindowKind::Onboarding);
         self.open_schedule();
+        // A failed startup registration warns without blocking the completed setup.
+        if self.settings.StartWithWindows && startup_error.is_some() {
+            let text = self.shared.borrow().text("StartupEntryFailed");
+            self.show_toast("SalahTime".into(), text, None);
+        }
     }
 
     fn set_language(&mut self, lang: Lang) {
@@ -772,15 +1033,36 @@ impl Controller {
             window.bring_to_front();
             return;
         }
+        // Fixed size, ~10 % larger than before so the dense pages breathe. The window
+        // shrinks to the work area on small screens.
         let spec = WindowSpec::app(
             WindowKind::Schedule,
-            &self.shared.borrow().text("ScheduleTitle"),
-            780.0,
-            500.0,
+            &self.shared.borrow().text("AppTitle"),
+            1056.0,
+            704.0,
         )
         .show_in_taskbar(self.settings.ShowInTaskbar);
-        let screen = Box::new(ui_windows::screens::schedule::ScheduleScreen::new());
+        let screen = Box::new(ui_windows::screens::home::HomeScreen::new(
+            self.settings.clone(),
+            shell_windows::paths::data_root(),
+        ));
         self.create_window(spec, screen);
+    }
+
+    /// Brings the unified main window forward and switches it to `page`, optionally selecting a
+    /// Tools tab. All main navigation stays inside this one window.
+    fn open_main_page(
+        &mut self,
+        page: ui_windows::screens::home::HomePage,
+        tools_view: Option<ToolsView>,
+    ) {
+        self.open_schedule();
+        if let Some(window) = self.windows.get(&WindowKind::Schedule) {
+            window.post(
+                ui_windows::screens::home::WM_APP_NAVIGATE,
+                ui_windows::screens::home::nav_wparam(page, tools_view),
+            );
+        }
     }
 
     fn open_onboarding(&mut self) {
@@ -792,11 +1074,11 @@ impl Controller {
         let spec = WindowSpec::app(
             WindowKind::Onboarding,
             &self.shared.borrow().text("OnboardingTitle"),
+            960.0,
             700.0,
-            820.0,
         )
         .resizable(true)
-        .min_size(620.0, 560.0);
+        .min_size(760.0, 540.0);
         let screen = Box::new(ui_windows::screens::onboarding::OnboardingScreen::new(
             self.settings.clone(),
         ));
@@ -804,40 +1086,15 @@ impl Controller {
     }
 
     fn open_settings(&mut self) {
-        if let Some(window) = self.windows.get(&WindowKind::Settings) {
-            window.show(true);
-            window.bring_to_front();
-            return;
-        }
-        let spec = WindowSpec::app(
-            WindowKind::Settings,
-            &self.shared.borrow().text("SettingsTitle"),
-            940.0,
-            680.0,
-        )
-        .resizable(true)
-        .min_size(780.0, 520.0)
-        .show_in_taskbar(self.settings.ShowInTaskbar);
-        let screen = Box::new(ui_windows::screens::settings::SettingsScreen::new(
-            self.settings.clone(),
-        ));
-        self.create_window(spec, screen);
+        self.open_main_page(ui_windows::screens::home::HomePage::Settings, None);
     }
 
     fn open_about(&mut self) {
-        if let Some(window) = self.windows.get(&WindowKind::About) {
-            window.show(true);
-            window.bring_to_front();
-            return;
-        }
-        let spec = WindowSpec::app(
-            WindowKind::About,
-            &self.shared.borrow().text("TrayAbout"),
-            640.0,
-            560.0,
-        );
-        let screen = Box::new(ui_windows::screens::about::AboutScreen::new());
-        self.create_window(spec, screen);
+        self.open_main_page(ui_windows::screens::home::HomePage::About, None);
+    }
+
+    fn open_tools(&mut self, view: ToolsView) {
+        self.open_main_page(ui_windows::screens::home::HomePage::Calendar, Some(view));
     }
 
     fn open_location(&mut self) {
@@ -846,7 +1103,7 @@ impl Controller {
             window.bring_to_front();
             return;
         }
-        let owner = self.windows.get(&WindowKind::Settings).map(|w| w.hwnd());
+        let owner = self.windows.get(&WindowKind::Schedule).map(|w| w.hwnd());
         let mut spec = WindowSpec::app(
             WindowKind::Location,
             &self.shared.borrow().text("LocationWindowTitle"),
@@ -914,7 +1171,7 @@ impl Controller {
     /// re-creates it behind the user's back.
     fn hide_widget_from_menu(&mut self) {
         self.settings.ShowTaskbarStrip = false;
-        self.save_settings(self.settings.clone());
+        let _ = self.save_settings(self.settings.clone());
     }
 
     /// The taskbar side chosen in Settings, in the host's own type.
@@ -1098,6 +1355,11 @@ impl Controller {
                     window.destroy();
                 }
             }
+            WindowKind::Tools => {
+                if let Some(mut window) = self.windows.remove(&WindowKind::Tools) {
+                    window.destroy();
+                }
+            }
             WindowKind::Onboarding => {
                 if let Some(mut window) = self.windows.remove(&WindowKind::Onboarding) {
                     window.destroy();
@@ -1121,7 +1383,6 @@ impl Controller {
         let loc = &self.shared.borrow().loc;
         let entry = |id: usize, text: String| MenuEntry::Item(item(id, &text, true));
         vec![
-            entry(1, loc.text("TrayShowSchedule")),
             entry(2, loc.text("TrayRefresh")),
             entry(3, loc.text("TrayTestSound")),
             MenuEntry::Separator,
@@ -1131,17 +1392,38 @@ impl Controller {
         ]
     }
 
+    /// Popup-menu colours from the active theme, so the right-click menus (tray and widget)
+    /// follow the chosen palette and accent, including the light Daylight theme.
+    fn menu_colors(&self) -> shell_windows::menu::MenuColors {
+        let theme = self.shared.borrow().snapshot.theme();
+        let rgb = |color: Color| (color.r, color.g, color.b);
+        shell_windows::menu::MenuColors {
+            background: rgb(theme.palette.card),
+            text: rgb(theme.palette.text_primary),
+            muted: rgb(theme.palette.text_muted),
+            selected: rgb(theme.palette.secondary_hover),
+            accent: rgb(theme.gold),
+            separator: rgb(theme.palette.border),
+        }
+    }
+
     fn show_tray_menu(&mut self) {
         let Some(shell) = self.windows.get(&WindowKind::Shell) else {
             return;
         };
         let entries = self.tray_entries();
         let position = shell_windows::menu::cursor_position();
-        let choice = shell_windows::menu::show_popup_menu(shell.hwnd(), position, &entries);
+        let choice = shell_windows::menu::show_popup_menu(
+            shell.hwnd(),
+            position,
+            &entries,
+            self.settings.language().is_rtl(),
+            self.menu_colors(),
+            self.shared.borrow().snapshot.theme().radius_card,
+        );
         match choice {
-            Some(1) => self.open_schedule(),
             Some(2) => self.refresh(true),
-            Some(3) => self.test_sound(),
+            Some(3) => self.test_sound(self.settings.Volume),
             Some(4) => self.open_settings(),
             Some(5) => self.open_about(),
             Some(6) => self.exit(),
@@ -1158,7 +1440,7 @@ impl Controller {
             let shared = self.shared.borrow();
             let loc = &shared.loc;
             vec![
-                MenuEntry::Item(item(11, &loc.text("StripMenuToday"), true)),
+                MenuEntry::Item(item(11, &loc.text("OpenApp"), true)),
                 MenuEntry::Item(item(12, &loc.text("TrayRefresh"), true)),
                 MenuEntry::Separator,
                 MenuEntry::Item(item(13, &loc.text("TraySettings"), true)),
@@ -1166,7 +1448,14 @@ impl Controller {
             ]
         };
         let position = shell_windows::menu::cursor_position();
-        let choice = shell_windows::menu::show_popup_menu(widget_hwnd, position, &entries);
+        let choice = shell_windows::menu::show_popup_menu(
+            widget_hwnd,
+            position,
+            &entries,
+            self.settings.language().is_rtl(),
+            self.menu_colors(),
+            self.shared.borrow().snapshot.theme().radius_card,
+        );
         match choice {
             Some(11) => self.open_schedule(),
             Some(12) => self.refresh(true),

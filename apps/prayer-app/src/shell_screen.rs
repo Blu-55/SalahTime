@@ -19,8 +19,9 @@ impl Screen for ShellScreen {
                 if msg == shell_windows::tray::TRAY_CALLBACK_MESSAGE =>
             {
                 match (lparam as u32) & 0xFFFF {
-                    // WM_LBUTTONUP opens Settings (the original tray left click).
-                    0x0202 => vec![UiAction::OpenSettings],
+                    // WM_LBUTTONUP opens the main window (the original tray left click opened
+                    // Settings; the unified window now hosts every page).
+                    0x0202 => vec![UiAction::OpenSchedule],
                     // WM_RBUTTONUP opens the tray menu.
                     0x0205 => vec![UiAction::TrayMenu],
                     _ => Vec::new(),

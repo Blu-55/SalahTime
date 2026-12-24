@@ -4,7 +4,7 @@
 //! over to the controller (windows, tray, scheduler, refresh).
 
 // GUI subsystem: no console window is created when the exe is double-clicked. Diagnostics go to
-// `%LocalAppData%\SalahTray\logs\salah.log`.
+// `%LocalAppData%\SalahTime\logs\salah.log`.
 #![windows_subsystem = "windows"]
 
 mod controller;

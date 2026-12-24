@@ -13,7 +13,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rerun-if-changed={}", chime.display());
 
-    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "2.1.2".into());
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "2.2.0".into());
     let mut res = winresource::WindowsResource::new();
     res.set_icon(icon.to_str().expect("icon path is valid UTF-8"));
     res.set_manifest_file(manifest.to_str().expect("manifest path is valid UTF-8"));
